@@ -12,7 +12,7 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from weakref import WeakKeyDictionary
 
@@ -35,6 +35,7 @@ from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .capture import SessionCapture
 from .charger import IOSenseBridge
 from .client_cleanup import ClientCleanup, is_current_client
 from .const import (
@@ -62,6 +63,7 @@ from .const import (
     CHAR_RING_COLOR,
     CHAR_RTC,
     CHAR_SECTOR,
+    CHAR_SENSOR_DATA,
     CHAR_SESSION_DATA,
     CHAR_SMILEY,
     CHAR_STATE,
@@ -118,6 +120,8 @@ from .const import (
     SYNC_STATES,
     brush_firmware_version,
 )
+from .history import SessionHistory, new_id, retained_pressure, unavailable
+from .processing import PROCESSORS, SessionProcessor, analyze_capture
 from .protocol import (
     advance_pacer_progress,
     advance_session_timer_evidence,
@@ -178,6 +182,7 @@ class _PendingSession:
     target_duration: int | None
     source: str | None
     duration_source: str
+    capture: SessionCapture
     display_face: str | None = None
     display_face_source: str | None = None
     logical_generation: int = 0
@@ -196,12 +201,32 @@ class _SyncOutcome:
 class OralBLiveCoordinator:
     """Owns all brush state and the BLE connection lifecycle."""
 
-    def __init__(self, hass: HomeAssistant, address: str, name: str, mode: str) -> None:
+    def __init__(
+        self, hass: HomeAssistant, address: str, name: str, mode: str, *,
+        capture_motion: bool = False, profile: str | None = None,
+        processor: SessionProcessor | None = None,
+    ) -> None:
         self.hass = hass
         self.address = address
         self.name = name
         self.mode = mode
+        self.history = SessionHistory()
+        self.profile = profile
+        self.capture_motion = capture_motion and mode == CONNECTION_MODE_LIVE
+        self.processor = processor or PROCESSORS["summary_only"]
+        self._capture = SessionCapture(0)
+        self._history_ready = False
+        self._history_since: datetime | None = None
+        self._saved_revision = 0
+        self._history_task: asyncio.Task | None = None
+        self._analysis_task: asyncio.Task | None = None
+        self._last_capture: dict | None = None
+        self._buffered_capture: SessionCapture | None = None
+        self._capture_expiry: asyncio.TimerHandle | None = None
+        self._last_pressure_push = float("-inf")
+        self._published_pressure: dict[str, Any] = {}
         self.data: dict[str, Any] = {
+            "history_revision": 0,
             "state": None,
             "state_raw": None,
             "time": None,
@@ -506,6 +531,14 @@ class OralBLiveCoordinator:
             # The brief client is local to its task. Wait for its bounded
             # disconnect before allowing a replacement coordinator to start.
             await asyncio.gather(sync_task, return_exceptions=True)
+        self._forget_capture()
+        self._capture.packets.clear()
+        if self._analysis_task:
+            await asyncio.gather(self._analysis_task, return_exceptions=True)
+        if self._history_task:
+            await asyncio.gather(self._history_task, return_exceptions=True)
+        if self._history_ready:
+            await self._async_flush_history()
 
     # -------------------------------------------------------------- passive
     @callback
@@ -744,6 +777,8 @@ class OralBLiveCoordinator:
 
     def live_field_available(self, key: str) -> bool:
         """A reachable charger alone cannot refresh unrelated handle values."""
+        if key == "history_revision":
+            return self._history_ready
         if key == "mode" and self._bridge_mode_pending:
             return False
         if key == "toothbrush_state" and self._charger_state_fresh is not None:
@@ -820,6 +855,7 @@ class OralBLiveCoordinator:
         if not self._session_active or self._session_confirmed:
             return
         self._session_active = False
+        self._capture.packets.clear()
         self._last_motor_sample_at = None
         self._gap_reset_baseline = None
         self._session_started_monotonic = None
@@ -1078,7 +1114,10 @@ class OralBLiveCoordinator:
                 return
             async with asyncio.timeout(BLE_NOTIFY_TIMEOUT_SECONDS):
                 await client.start_notify(char_uuid, receive)
-        for char_uuid in OPTIONAL_NOTIFY_CHARS:
+        optional = OPTIONAL_NOTIFY_CHARS
+        if self.capture_motion:
+            optional = (CHAR_SENSOR_DATA, *optional)
+        for char_uuid in optional:
             if not self._owns_client(client):
                 return
             try:
@@ -1131,8 +1170,12 @@ class OralBLiveCoordinator:
             self.data["time"] = _decode_time(brushing_time[0], brushing_time[1])
 
     def _on_notify(self, char: BleakGATTCharacteristic, payload: bytearray) -> None:
-        self._last_activity = time.monotonic()
         uuid = str(char.uuid)
+        if uuid == CHAR_SENSOR_DATA:
+            if self.capture_motion and self._session_active:
+                self._capture.append(time.monotonic(), "FF0D", payload)
+            return
+        self._last_activity = time.monotonic()
         if (
             payload
             and uuid != CHAR_STATUS_BLOB
@@ -1176,7 +1219,13 @@ class OralBLiveCoordinator:
                 payload[1] if len(payload) >= 2 else None,
             )
         elif uuid == CHAR_PRESSURE and payload:
+            previous = self.data.get("pressure")
             self._apply_pressure(payload, DATA_SOURCE_DIRECT)
+            if (
+                previous == self.data.get("pressure")
+                and self._last_activity - self._last_pressure_push < 1
+            ):
+                return
         elif uuid == CHAR_STATUS_BLOB:
             if self._apply_battery_status(payload, DATA_SOURCE_DIRECT):
                 self._mark_maintenance_sync_success()
@@ -2189,6 +2238,138 @@ class OralBLiveCoordinator:
             return (value[0], value[1], value[2])
         return None
 
+    async def async_initialize_history(self) -> None:
+        """Load both summaries and replay guards before registering Bluetooth."""
+        await self._async_load_session_records()
+        if self._history_since is None:
+            self._history_since = dt_util.utcnow()
+            await self._async_save_session_records()
+        self._history_ready = True
+        self._saved_revision = self.history.revision
+        for row in list(self.history.rows.values()):
+            if row["analysis"].get("reason") == "analysis_pending":
+                self.history.save(row["id"], analysis=unavailable("analysis_interrupted"))
+                self._history_changed()
+        self.data["history_revision"] = self.history.revision
+        self._pending_passive_sessions = [
+            (datetime.fromisoformat(row["start"]), row["duration_seconds"])
+            for row in self.history.rows.values() if not row.get("_key")
+        ][:10][::-1]
+
+    def _history_changed(self) -> None:
+        self.data["history_revision"] = self.history.revision
+        if self._history_ready and not self._stopping and (
+            self._history_task is None or self._history_task.done()
+        ):
+            self._history_task = self.hass.async_create_task(self._async_flush_history())
+
+    async def _async_flush_history(self) -> None:
+        async with self._session_record_lock:
+            while self.history.revision != self._saved_revision:
+                await self._async_save_session_records()
+
+    async def async_clear_history(self) -> None:
+        """Clear summaries without resetting the brush's replay protection."""
+        async with self._session_record_lock:
+            self._forget_capture()
+            self.history.clear()
+            self._history_since = dt_util.utcnow()
+            await self._async_save_session_records()
+            self._push()
+
+    def _record_local_history(self, pending: _PendingSession) -> None:
+        capture = pending.capture
+        if pending.counted and capture.id not in self.history.rows:
+            # A late continuation after a clear must not resurrect the session.
+            capture.packets.clear()
+            return
+        duration = self.data["last_session_duration"]
+        row = self.history.save(
+            capture.id,
+            _input_revision=self.history.revision + 1,
+            start=pending.start.astimezone(timezone.utc).isoformat(),
+            duration_seconds=duration, target_duration_seconds=pending.target_duration,
+            target_source="FF26" if pending.target_duration else None,
+            mode=pending.mode, source=pending.source, duration_source=pending.duration_source,
+            profile=self.profile, pauses=capture.pauses,
+            display_face=pending.display_face, display_face_source=pending.display_face_source,
+            pressure=capture.pressure(duration, pending.source),
+            high_pressure_events=pending.high_pressure if pending.pressure_samples else None,
+            low_pressure_events=pending.low_pressure if capture.sources else None,
+            average_pressure_millinewtons=(
+                round(pending.pressure_force_total / pending.pressure_force_samples)
+                if pending.pressure_force_samples else None
+            ),
+            maximum_pressure_millinewtons=pending.pressure_force_max,
+            capture_quality=None, analysis=unavailable(
+                "analysis_pending" if capture.enabled else "capture_disabled"
+            ),
+        )
+        self._history_changed()
+        if capture.enabled:
+            self._start_analysis(capture, row)
+
+    def _forget_capture(self) -> None:
+        if self._capture_expiry:
+            self._capture_expiry.cancel()
+            self._capture_expiry = None
+        self._last_capture = None
+        if self._buffered_capture is not None:
+            self._buffered_capture.packets.clear()
+            self._buffered_capture = None
+
+    def export_capture(self) -> dict | None:
+        """Return the most recent opt-in capture while it is still in RAM."""
+        return self._last_capture
+
+    def _start_analysis(self, capture: SessionCapture, row: dict) -> None:
+        self._forget_capture()
+        if self._stopping or (self._analysis_task and not self._analysis_task.done()):
+            capture.packets.clear()
+            self.history.save(row["id"], analysis=unavailable("analysis_busy"))
+            self._history_changed()
+            return
+        self._buffered_capture = capture
+        self._capture_expiry = self.hass.loop.call_later(900, self._forget_capture)
+        self._analysis_task = self.hass.async_create_task(
+            self._async_analyze(capture, row, self.processor)
+        )
+
+    async def _async_analyze(
+        self, capture: SessionCapture, row: dict, processor: SessionProcessor
+    ) -> None:
+        """Freeze the capture at stop and ignore stale or timed-out replies."""
+        sid = row["id"]
+        protocol, firmware = self.data["protocol_version"], self.data["firmware_revision"]
+        quality = None
+        raw = None
+        try:
+            async with asyncio.timeout(10):
+                raw = await self.hass.async_add_executor_job(
+                    capture.export, protocol, firmware, row["duration_seconds"]
+                )
+                quality, analysis = await self.hass.async_add_executor_job(
+                    analyze_capture, raw, row, processor
+                )
+        except Exception:
+            _LOGGER.exception("Session processing failed")
+            analysis = {**unavailable("processing_failed"), "status": "failed"}
+        current = self.history.rows.get(sid)
+        if current is None or current.get("_input_revision") != row["_input_revision"]:
+            return
+        if (
+            self.processor is not processor or self._stopping
+            or (self._session_active and self._capture.id == sid)
+            or (self._pending_session and self._pending_session.capture.id == sid)
+        ):
+            quality, analysis = None, unavailable("analysis_interrupted")
+        elif self._buffered_capture is capture:
+            self._last_capture = raw
+        self.history.save(sid, analysis=analysis, capture_quality=quality)
+        self._history_changed()
+        if not self._stopping:
+            self._push()
+
     async def _async_load_session_records(self) -> None:
         """Read old timestamp-only stores and the bounded identity history."""
         if self._session_records_loaded:
@@ -2213,11 +2394,24 @@ class OralBLiveCoordinator:
         self._latest_session_record_key = self._session_record_key(
             stored.get("last_session_key")
         )
+        self.history.restore(stored.get("history"))
+        since = stored.get("history_since")
+        if isinstance(since, str):
+            try:
+                date_started = datetime.fromisoformat(since)
+                if date_started.tzinfo:
+                    self._history_since = date_started
+            except ValueError:
+                pass
         self._session_records_loaded = True
 
     async def _async_save_session_records(self) -> None:
-        """Persist record identities alongside the backwards-compatible marker."""
+        """Persist a coherent snapshot, including the legacy replay markers."""
+        revision = self.history.revision
+        self.data["history_revision"] = revision
         await self._store.async_save({
+            "history": self.history.snapshot(),
+            "history_since": self._history_since.isoformat() if self._history_since else None,
             "last_session_ts": self._last_synced_session_ts,
             "last_session_key": (
                 list(self._latest_session_record_key)
@@ -2226,6 +2420,41 @@ class OralBLiveCoordinator:
             ),
             "session_records": [list(value) for value in self._session_record_keys],
         })
+        self._saved_revision = revision
+
+    def _record_retained_history(
+        self, key: tuple[int, int, int], start: datetime, parsed: dict, existing: dict | None
+    ) -> None:
+        """Use the matched row even if a newer session owns the live sensors."""
+        if not existing and self._history_since and start < self._history_since:
+            return
+        base = existing or {}
+        pressure = retained_pressure(parsed, self.data["protocol_version"], DATA_SOURCE_SESSION)
+        details = {}
+        if not existing or existing["duration_seconds"] != parsed["duration"]:
+            details["analysis"] = unavailable("no_motion" if not existing else "duration_corrected")
+            details["_input_revision"] = None
+            details["capture_quality"] = None
+        elif existing["analysis"].get("reason") == "analysis_pending":
+            details["analysis"] = unavailable("analysis_interrupted")
+            details["_input_revision"] = None
+        if existing and existing["source"] != DATA_SOURCE_SESSION:
+            details["live_pressure"] = existing["pressure"]
+        self.history.save(
+            base.get("id") or new_id(), _key=list(key),
+            start=start.astimezone(timezone.utc).isoformat(),
+            source=DATA_SOURCE_SESSION, duration_source="FF29",
+            duration_seconds=parsed["duration"], target_source="FF29",
+            target_duration_seconds=parsed["target_duration"] or None,
+            mode=MODES.get(parsed["mode_raw"], f"mode_{parsed['mode_raw']}"),
+            profile=base.get("profile", self.profile), pauses=base.get("pauses"),
+            pressure=pressure, high_pressure_events=parsed["high_pressure_events"],
+            low_pressure_events=parsed["low_pressure_events"],
+            average_pressure_millinewtons=parsed["average_pressure"],
+            maximum_pressure_millinewtons=parsed["maximum_pressure"],
+            battery_percent_at_end=parsed.get("battery_end", base.get("battery_percent_at_end")),
+            **details,
+        )
 
     async def _async_reconcile_session_record(
         self,
@@ -2387,6 +2616,7 @@ class OralBLiveCoordinator:
                 default=None,
             )
         matched_passive_start = candidate[0] if candidate is not None else None
+        known_row = self.history.by_key(key)
 
         legacy_duplicate = (
             not self._session_record_keys
@@ -2395,8 +2625,15 @@ class OralBLiveCoordinator:
             and matched_passive_start is None
         )
         if (
-            key in self._session_record_keys or legacy_duplicate
+            known_row is not None or key in self._session_record_keys or legacy_duplicate
         ) and not refines_same_timestamp:
+            if known_row and duration >= known_row["duration_seconds"]:
+                revision = self.history.revision
+                self._record_retained_history(
+                    key, datetime.fromisoformat(known_row["start"]), parsed, known_row
+                )
+                if self.history.revision != revision:
+                    await self._async_save_session_records()
             if current_identity and duration == current_duration:
                 # The same session can supply previously missing fields
                 # without changing its duration or contributing another count.
@@ -2495,6 +2732,10 @@ class OralBLiveCoordinator:
             self._session_record_keys = self._session_record_keys[
                 -SESSION_RECORD_HISTORY_SIZE:
             ]
+        existing = known_row
+        if not existing and reconciles_passive_session:
+            existing = self.history.local_at(matched_passive_start or previous_start)
+        self._record_retained_history(key, start, parsed, existing)
         await self._async_save_session_records()
         if reconciles_passive_session:
             if updates_latest_session:
@@ -2688,6 +2929,12 @@ class OralBLiveCoordinator:
         else:
             self.data["last_session_display_face"] = face
             self.data["last_session_display_face_source"] = source
+            recent = self._recent_finalized_session
+            if recent and recent.face_generation == generation and recent.capture.id in self.history.rows:
+                self.history.save(
+                    recent.capture.id, display_face=face, display_face_source=source
+                )
+                self._history_changed()
         if not provisional:
             self._pending_session_face_generation = None
             self._pending_session_face_deadline = 0.0
@@ -2945,6 +3192,7 @@ class OralBLiveCoordinator:
                 for start, duration in self._pending_passive_sessions
             ]
 
+        self._record_local_history(pending)
         pending.counted = True
         self._recent_finalized_session = replace(
             pending,
@@ -3007,6 +3255,9 @@ class OralBLiveCoordinator:
         self._pending_session = None
         self._resume_at_deadline = None
         self._session_already_counted = pending.counted
+        self._capture.resume(pending.capture)
+        if self._buffered_capture is pending.capture:
+            self._forget_capture()
         self._invalidate_session_display_face_capture()
         self._session_start = pending.start
         self._session_max_time = max(pending.duration, resumed_seconds)
@@ -3073,6 +3324,7 @@ class OralBLiveCoordinator:
             # Its native timer dates the start before HA first saw the brush.
             self._session_start -= timedelta(seconds=initial_seconds)
             self._session_started_monotonic -= initial_seconds
+        self._capture = SessionCapture(self._session_started_monotonic, self.capture_motion)
         self._session_max_time = 0
         self._session_sectors = set()
         self._session_high_pressure = 0
@@ -3159,6 +3411,9 @@ class OralBLiveCoordinator:
     ) -> None:
         """Reopen a recently counted session when its timer continues."""
         self._session_start = recent.start
+        self._capture.resume(recent.capture)
+        if self._buffered_capture is recent.capture:
+            self._forget_capture()
         self._session_max_time = max(recent.duration, resumed_seconds)
         self._session_sectors |= recent.sectors
         self._session_high_pressure += recent.high_pressure
@@ -3223,6 +3478,7 @@ class OralBLiveCoordinator:
             time.monotonic() if last_passive_sample is None else last_passive_sample
         )
         self._accumulate_session_pressure_time(observed_stop)
+        self._capture.finish(observed_stop)
         self._session_active = False
         self._last_motor_sample_at = None
         self._gap_reset_baseline = None
@@ -3230,6 +3486,7 @@ class OralBLiveCoordinator:
         if last_passive_sample is not None:
             self._clear_pressure()
         if not self._session_confirmed:
+            self._capture.packets.clear()
             self._session_started_monotonic = None
             self._late_continuation_candidate = None
             _LOGGER.debug(
@@ -3249,9 +3506,11 @@ class OralBLiveCoordinator:
             duration_source = "passive elapsed time"
         self._session_started_monotonic = None
         if duration <= 0:
+            self._capture.packets.clear()
             _LOGGER.debug("%s: session ended with no duration; ignored", self.name)
             return False
         if duration > MAX_SESSION_SECONDS:
+            self._capture.packets.clear()
             _LOGGER.debug(
                 "%s: session duration %ss exceeds the maximum; ignored",
                 self.name,
@@ -3262,6 +3521,7 @@ class OralBLiveCoordinator:
             duration_source == "passive elapsed time"
             and duration < MIN_PASSIVE_SESSION_SECONDS
         ):
+            self._capture.packets.clear()
             _LOGGER.debug(
                 "%s: %ss passive session is shorter than the %ss minimum; ignored",
                 self.name,
@@ -3289,6 +3549,7 @@ class OralBLiveCoordinator:
             target_duration=self.data.get("target_duration"),
             source=self.data.get("data_source"),
             duration_source=duration_source,
+            capture=self._capture,
             display_face=self._session_base_display_face,
             display_face_source=self._session_base_display_face_source,
             logical_generation=self._session_generation,
@@ -3789,6 +4050,11 @@ class OralBLiveCoordinator:
         self.data["motor_angle_raw"] = parsed["motor_angle_raw"]
         self.data["motor_target_raw"] = parsed["motor_target_raw"]
         self.data["pressure_source"] = source or self.data.get("data_source")
+        if self._session_active:
+            at = time.monotonic()
+            self._capture.observe(at, self.data["pressure"], self.data["pressure_source"])
+            if self.data["pressure_source"] == DATA_SOURCE_DIRECT:
+                self._capture.append(at, "FF0B", raw)
         self._track_session_pressure(self.data["pressure"], self.data["pressure_force"])
 
     def _apply_advertisement_pressure(self, status: int, *, current: bool) -> None:
@@ -3799,6 +4065,8 @@ class OralBLiveCoordinator:
         self.data["pressure"] = decode_advertisement_pressure(status)
         self.data["pressure_raw"] = f"{status:02x}"
         self.data["pressure_source"] = DATA_SOURCE_ADVERTISEMENT
+        if self._session_active:
+            self._capture.observe(time.monotonic(), self.data["pressure"], DATA_SOURCE_ADVERTISEMENT)
         self.data["pressure_force"] = None
         self.data["motor_angle_raw"] = None
         self.data["motor_target_raw"] = None
@@ -3890,6 +4158,8 @@ class OralBLiveCoordinator:
 
     def _detach_direct_client(self) -> None:
         client, self._client = self._client, None
+        if client is not None and self._session_active:
+            self._capture.interrupt(time.monotonic())
         self._cancel_session_display_face_read()
         self._cancel_direct_task("_disconnect_task")
         self._cancel_direct_task("_watchdog_task")
@@ -3918,4 +4188,25 @@ class OralBLiveCoordinator:
             self.data["charger_bridge_latency_ms"] = self.charger.data.get(
                 "last_response_latency_ms"
             )
-        async_dispatcher_send(self.hass, f"{SIGNAL_UPDATE}_{self.address}", self.data)
+        # A timer or mode notification must not accidentally publish a new
+        # high-frequency force value between the rate-limited pressure ticks.
+        data = self.data
+        if data.get("pressure_source") == DATA_SOURCE_DIRECT:
+            now = time.monotonic()
+            if (
+                now - self._last_pressure_push >= 1
+                or self._published_pressure.get("pressure") != data["pressure"]
+            ):
+                self._last_pressure_push = now
+                self._published_pressure = {
+                    key: data.get(key) for key in (
+                        "pressure", "pressure_raw", "pressure_force",
+                        "motor_angle_raw", "motor_target_raw",
+                    )
+                }
+            else:
+                data = {**data, **self._published_pressure}
+        else:
+            self._last_pressure_push = float("-inf")
+            self._published_pressure.clear()
+        async_dispatcher_send(self.hass, f"{SIGNAL_UPDATE}_{self.address}", data)

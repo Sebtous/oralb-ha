@@ -7,6 +7,9 @@ __pycache__/
 .venv-test-current/
 iosense-night-light-backup-*.json
 iosense-probe-*.json
+oralb-capture-*.json
+oralb-capture-*.yaml
+/dist/oralb_live.zip
 
 # Local reverse-engineering validation assets. These are never distributable.
 custom_components/oralb_live/models/

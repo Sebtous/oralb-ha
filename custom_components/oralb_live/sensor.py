@@ -202,6 +202,13 @@ SENSORS: tuple[OralBSensorDescription, ...] = (
         restore=True,
     ),
     OralBSensorDescription(
+        key="history_revision",
+        translation_key="history_revision",
+        name="History revision",
+        data_key="history_revision",
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    OralBSensorDescription(
         key="sessions_today",
         translation_key="sessions_today",
         name="Sessions today",

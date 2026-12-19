@@ -1,0 +1,178 @@
+"""Bounded per-brush history and time/pressure scores, independent of HA."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import datetime, timezone
+from math import isfinite
+from typing import Any
+from uuid import uuid4
+
+HISTORY_LIMIT = 100
+SCHEMA_VERSION = 1
+SCORE_VERSION = 1
+RecordKey = tuple[int, int, int]
+
+
+def score(duration: int, target: int | None, pressure: dict) -> dict:
+    """Calculate conservative bounds in integer milliseconds, rounding halves up."""
+    result = {
+        "version": SCORE_VERSION, "lower": None, "upper": None, "reason": None,
+        "provisional": pressure.get("provisional", False),
+    }
+    if not target or target < 1:
+        return {**result, "reason": "unknown_target"}
+    if reason := pressure.get("reason"):
+        return {**result, "reason": reason}
+    values = (pressure.get("normal_seconds"), pressure.get("unknown_seconds"))
+    if any(type(n) not in (int, float) or not isfinite(n) or n < 0 for n in values):
+        return {**result, "reason": "invalid_pressure"}
+    normal, missing = (round(n * 1000) for n in values)
+    if normal + missing > duration * 1000:
+        return {**result, "reason": "invalid_pressure"}
+    if duration <= 0 or missing * 20 > duration * 1000:
+        return {**result, "reason": "incomplete_pressure"}
+    denominator = max(duration, target) * 1000
+
+    def points(ms: int) -> int:
+        return (ms * 200 + denominator) // (2 * denominator)
+
+    return {**result, "lower": points(normal), "upper": points(normal + missing)}
+
+
+def pressure_summary(
+    duration: int,
+    source: str | None,
+    *,
+    high: float | None = None,
+    low: float | None = None,
+    normal: float | None = None,
+    reason: str | None = None,
+) -> dict:
+    """Keep unknown time separate, including the unobserved part of late joins."""
+    measured = (high, low, normal)
+    invalid = any(
+        v is not None and (not isfinite(v) or v < 0) for v in measured
+    )
+    known = sum(v or 0 for v in measured)
+    if invalid or known > duration + 1e-6:
+        high = low = normal = None
+        known = 0
+        reason = "invalid_pressure"
+    return {
+        "source": source,
+        "high_seconds": high,
+        "low_seconds": low,
+        "normal_seconds": normal,
+        "unknown_seconds": round(max(0, duration - known), 3),
+        "reason": reason or ("incomplete_pressure" if None in measured else None),
+    }
+
+
+def retained_pressure(parsed: dict, protocol: int, source: str) -> dict:
+    """Keep protocol 9 results distinguishable until verified on hardware."""
+    duration = parsed["duration"]
+    high, low = parsed["high_pressure_time"], parsed["low_pressure_time"]
+    if protocol not in (7, 8, 9):
+        return pressure_summary(duration, source, reason="unverified_record")
+    pressure = pressure_summary(
+        duration, source, high=high, low=low, normal=round(duration - high - low, 3)
+    )
+    pressure["provisional"] = protocol == 9
+    return pressure
+
+
+def new_id() -> str:
+    return uuid4().hex
+
+
+def unavailable(reason: str) -> dict:
+    return {"status": "unavailable", "reason": reason, "regions": None}
+
+
+class SessionHistory:
+    """One immutable-by-replacement row per logical session, newest first."""
+
+    def __init__(self) -> None:
+        self.revision = 0
+        self.rows: dict[str, dict[str, Any]] = {}
+
+    def restore(self, data: Any) -> None:
+        """Old stores contain replay identities only. Never synthesize rows."""
+        if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION:
+            return
+        revision = data.get("revision")
+        rows = data.get("sessions")
+        if type(revision) is not int or revision < 0 or not isinstance(rows, list):
+            return
+        valid = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            try:
+                start = datetime.fromisoformat(row["start"])
+                if (
+                    not start.tzinfo or not isinstance(row["id"], str)
+                    or type(row["duration_seconds"]) is not int
+                    or row["duration_seconds"] <= 0
+                    or type(row["revision"]) is not int
+                    or not isinstance(row["pressure"], dict)
+                    or not isinstance(row["score"], dict)
+                    or not isinstance(row["analysis"], dict)
+                ):
+                    continue
+            except (KeyError, ValueError, TypeError):
+                continue
+            valid.append(row)
+        self.revision = revision
+        self._replace(valid)
+
+    def _replace(self, rows: list[dict]) -> None:
+        rows.sort(key=lambda r: (r["start"], r["id"]), reverse=True)
+        self.rows = {r["id"]: r for r in rows[:HISTORY_LIMIT]}
+
+    def snapshot(self) -> dict:
+        return {
+            "schema_version": SCHEMA_VERSION, "revision": self.revision,
+            "sessions": list(self.rows.values()),
+        }
+
+    def query(self, limit: int, session_id: str | None = None) -> dict:
+        """Do not expose native brush/user IDs or internal matching metadata."""
+        rows = list(self.rows.values())[:limit]
+        if session_id is not None:
+            rows = [self.rows[session_id]] if session_id in self.rows else []
+        return {
+            **self.snapshot(),
+            "sessions": [
+                {k: deepcopy(v) for k, v in row.items() if not k.startswith("_")}
+                for row in rows
+            ],
+        }
+
+    def by_key(self, key: RecordKey) -> dict | None:
+        return next((r for r in self.rows.values() if r.get("_key") == list(key)), None)
+
+    def local_at(self, start: datetime | None) -> dict | None:
+        if start is None:
+            return None
+        stamp = start.astimezone(timezone.utc).isoformat()
+        return next(
+            (r for r in self.rows.values() if r["start"] == stamp and not r.get("_key")),
+            None,
+        )
+
+    def save(self, session_id: str, **fields: Any) -> dict:
+        row = {**self.rows.get(session_id, {}), **fields, "id": session_id}
+        row["score"] = score(row["duration_seconds"], row.get("target_duration_seconds"), row["pressure"])
+        if self.rows.get(session_id) == row:
+            return row
+        self.revision += 1
+        row["revision"] = self.revision
+        self.rows[session_id] = row
+        self._replace(list(self.rows.values()))
+        return row
+
+    def clear(self) -> None:
+        self.rows.clear()
+        self.revision += 1

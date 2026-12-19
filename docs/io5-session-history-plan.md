@@ -14,6 +14,12 @@ inputs and results we can recover and validate. Reproducing the vendor
 model, training a personalized model and classifying individual surfaces
 are deferred. The card can ship even if region data remains unavailable.
 
+**Implementation update.** The [separate Lovelace card](../brushing-history-card/README.md),
+local history, actions, direct capture, replay tool and processor interface
+are implemented. Installation starts an empty history. Protocol 9 saved
+summary scores carry a provisional label. [Firmware 42 verification](io5-capture.md)
+and the live versus offline app comparison still need evidence from a handle.
+
 ## Agreed architecture
 
 ```mermaid
@@ -43,7 +49,6 @@ other households. The numeric thresholds below are proposed acceptance tests.
 
 | Deliverable | Feasibility | Effort | Deciding test |
 |---|---|---|---|
-| Inspect existing summaries and recover some recent history | High if recorded | A few hours | Two distinct starts and their pressure attributes survive a history query |
 | Durable per-brush history and query action | High | 2–4 days | Late corrections, restarts and pauses leave exactly one row per session |
 | Last-N card and a transparent time/pressure score | High | 2–4 days | Rows work on a phone, including missing readings and two sessions in one hour |
 | Verify direct pressure and motion on firmware 42 | Promising | 1–2 days | Timestamped samples arrive continuously on the actual HA Bluetooth path |
@@ -83,25 +88,10 @@ other households. The numeric thresholds below are proposed acceptance tests.
 
 ## 1. Start collecting useful history
 
-**Quick check on the installed version.** Inspect the brush's *Last session*
-entity in Developer Tools → States after the normal 20-second pause window,
-then again after a later sync. Check `duration_seconds`, `high_pressure_seconds`,
-`low_pressure_seconds`, `source` and `session_id`. If Recorder includes it,
-try the [history REST endpoint](https://contributors.home-assistant.io/core/internals/rest-api/)
-with full attributes, for example from an authenticated HA frontend.
-
-```text
-GET /api/history/period/<start>?filter_entity_id=<last_session_entity_id>&end_time=<end>&significant_changes_only=0
-```
-
-Use URL-encoded dates. Omit `minimal_response` and `no_attributes`.
-The [Recorder history action](https://www.home-assistant.io/actions/recorder.get_history/)
-omits attributes, and [Recorder](https://www.home-assistant.io/integrations/recorder/)
-normally keeps 10 days. A one-time import can group rows by brush and session
-start **state**, retaining the latest coherent revision. Drop unavailable
-states and battery-only repeats. Check clock corrections against the retained
-ID and timing. Flag ambiguous matches for review. Avoid guessing missing
-sessions from the duration sensor, which can repeat the same value.
+**New sessions only.** Keep a per-handle start date. Skip older unmatched
+saved records in the card history while preserving normal Last session
+behavior. Do not query or import Recorder. Check a new session against the
+brush's Last session entity after the normal 20-second pause window.
 
 **Durable implementation.** Add a small, testable `history.py` in
 [`custom_components/oralb_live`](../custom_components/oralb_live/).
@@ -143,7 +133,6 @@ its coordinator. Validate access to the brush's Last session entity with
 Return a clear error for a missing, unauthorized or unloaded device.
 
 ```yaml
-# Proposed interface, available after implementation
 action: oralb_live.get_sessions
 data:
   device_id: "<brush device ID>"
@@ -311,9 +300,9 @@ and a nullable `reason`. Round each bound to the nearest integer, with ties roun
 Show a single number when the rounded bounds agree. Otherwise show a range.
 Return null bounds and a reason when more than 5% is missing, the target
 is unknown, or the source cannot distinguish all three pressure states.
-For verified FF29 totals
-only, derive normal time as duration minus low and high after consistency
-checks. A passive zero for low pressure is insufficient evidence. Do not mix
+For FF29 on protocols 7, 8 and 9, derive normal time as duration minus low
+and high after consistency checks. Mark protocol 9 saved scores provisional
+pending hardware verification. A passive zero for low pressure is insufficient evidence. Do not mix
 live and retained seconds or double-penalize event counts. Save the formula
 version and the target used at the time.
 
@@ -451,7 +440,7 @@ out of the UI and retain the same time and pressure score.
 2. **In parallel with collecting evidence** — card, quality flags and score.
    Test unknown target, all-low pressure, negative startup force, a missing
    interval, passive-only data, device isolation, permission denial and a
-   late change to a previous row. Enable scoring only for validated sources.
+   late change to a previous row. Check the provisional label on protocol 9 saved records.
    Check 0, 50, 100, a range and a missing score in both themes at phone
    and desktop widths. The dashboard must work with region analysis disabled.
 3. **Separate opt-in change** — FF0D capture and FF0B publication control.

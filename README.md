@@ -34,6 +34,7 @@ the Oral-B cloud.
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Cards and automations](#cards-and-automations)
+  - [Brushing History](#brushing-history)
 - [Requirements](#requirements)
 - [Protocol reference](#protocol-reference)
 - [Known limitations](#known-limitations)
@@ -326,6 +327,7 @@ another session finishes.
 | Brush-head diagnostics | Estimated calendar days and active brushing hours remaining where supported |
 | Last session | Start time of the latest completed session, its recorded details, and the most recent supported battery diagnostics |
 | Last session duration | Duration of the latest session |
+| History revision | Local change counter used by Brushing History to refresh the list, including corrections to older sessions |
 | Sessions today | Daily session counter, retained across restarts |
 
 The **Pacer sector** entity is the brush's configured timed prompt, not a
@@ -547,6 +549,28 @@ automatically. The charger must be within range of a connectable Home Assistant
 Bluetooth adapter or proxy.
 
 ## Cards and automations
+
+### Brushing History
+
+The [standalone Brushing History card](brushing-history-card/README.md)
+shows the last N completed sessions, their active duration, pressure breakdown
+and a time and pressure score. Install the card separately alongside Toothbrush
+Card. The integration records new sessions even without the card. It keeps
+100 summaries per brush locally and starts with an empty list. There is no
+Recorder import.
+
+Keep **Home Assistant direct** for live pressure. The integration processes
+each direct sample, publishes changes of pressure category promptly and limits
+updates to the raw pressure and drive fields to roughly once per second while
+the category is stable. Missing data can produce a range or an unavailable
+score. A score calculated from a protocol 9 saved summary is **provisional**.
+Direct mode uses the live measurements and skips saved-record recovery.
+
+**Configure → Brush owner** can label new sessions on a dedicated handle.
+Leave it blank on a shared handle. Motion recording is optional and disabled
+by default. The [firmware 42 test guide](docs/io5-capture.md) explains how
+to check the Bluetooth streams locally. Region times remain unavailable
+until an estimator has been validated.
 
 ### Toothbrush Card
 

@@ -25,7 +25,10 @@ from homeassistant.helpers.selector import (
 
 from .const import (
     ADV_IDX_MODEL,
+    CONF_CAPTURE_MOTION,
     CONF_CONNECTION_MODE,
+    CONF_PROFILE,
+    CONF_SESSION_PROCESSOR,
     CONNECTION_MODE_CHARGER,
     CONNECTION_MODE_LIVE,
     DEFAULT_CONNECTION_MODE,
@@ -34,6 +37,7 @@ from .const import (
     ORALB_MANUFACTURER_ID,
     brush_device_name,
 )
+from .processing import PROCESSORS
 
 
 def _is_toothbrush(service_info: BluetoothServiceInfoBleak) -> bool:
@@ -152,6 +156,13 @@ class OralBLiveOptionsFlow(OptionsFlow):
         current = self.config_entry.options.get(
             CONF_CONNECTION_MODE, DEFAULT_CONNECTION_MODE
         )
+        processing = {}
+        if len(PROCESSORS) > 1:
+            selected = self.config_entry.options.get(CONF_SESSION_PROCESSOR)
+            processing[vol.Required(
+                CONF_SESSION_PROCESSOR,
+                default=selected if selected in PROCESSORS else "summary_only",
+            )] = SelectSelector(SelectSelectorConfig(options=list(PROCESSORS)))
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
@@ -165,7 +176,16 @@ class OralBLiveOptionsFlow(OptionsFlow):
                             translation_key="connection_mode",
                             mode=SelectSelectorMode.LIST,
                         )
-                    )
+                    ),
+                    vol.Required(
+                        CONF_CAPTURE_MOTION,
+                        default=self.config_entry.options.get(CONF_CAPTURE_MOTION, False),
+                    ): bool,
+                    vol.Optional(
+                        CONF_PROFILE,
+                        description={"suggested_value": self.config_entry.options.get(CONF_PROFILE, "")},
+                    ): vol.All(str, vol.Strip, vol.Length(max=80)),
+                    **processing,
                 }
             ),
         )

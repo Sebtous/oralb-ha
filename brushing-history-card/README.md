@@ -1,0 +1,102 @@
+# Brushing History
+
+A standalone Lovelace card for the [Oral-B Live integration in this fork](../README.md).
+Keep Toothbrush Card for the live timer. Brushing History reads completed
+sessions from Home Assistant, including when the toothbrush is asleep.
+
+## Install on Home Assistant OS
+
+1. Back up the existing integration before testing this fork. Install this
+   checkout's `custom_components/oralb_live` folder under
+   `/config/custom_components/`. If using `oralb_live.zip`, extract its
+   contents directly into `/config/custom_components/oralb_live/`. Verify
+   that `manifest.json` is directly inside that folder. Restart Home Assistant.
+   Keep the existing brush entry and **Home Assistant direct** mode.
+2. Copy [brushing-history-card.js](brushing-history-card.js) to
+   `/config/www/brushing-history-card.js`. Create `www` if needed. If creating
+   it for the first time, restart HA after copying. There is no build step.
+3. Enable **Advanced mode** in your HA user profile if the resource controls
+   are hidden. Under **Settings → Dashboards → ⋮ → Resources**, add
+   `/local/brushing-history-card.js?v=1` as a **JavaScript module**. Refresh
+   the dashboard. For a YAML-managed dashboard, register the same URL with
+   `type: module` in your Lovelace resources.
+4. Edit your dashboard, add **Brushing History**, and select the toothbrush.
+   Pick the handle, even if a charger is also listed. Keep **Last session**
+   and **History revision** enabled. To configure manually, use the device ID
+   at the end of the toothbrush device page URL.
+
+```yaml
+type: custom:brushing-history-card
+device_id: "replace_with_the_brush_device_id"
+title: Brushing history
+limit: 10
+```
+
+The title and limit are optional. The selector changes the displayed limit
+for the current view. The configured limit is restored on dashboard reload.
+Use 1–100. To update the card, replace the JS file, increment the URL's
+`v` value and refresh. The card installs independently of the Python files.
+Updating the integration from upstream can replace the fork and its actions.
+
+## Reading the card
+
+History begins with new sessions after installation. Wait for the pause
+window, normally 20 seconds, after stopping. The newest session opens first.
+Select a row to expand or collapse it. Dates use the HA time zone. The
+card refreshes on reconnect and when the brush's history revision changes.
+
+* **Score** is 100 × normal-pressure seconds divided by the greater of
+  target and active seconds, rounded to the nearest integer with halves
+  rounded up. For 105 normal seconds in a two-minute session with a
+  two-minute target, that gives 88. This is a routine metric. It cannot
+  establish cleanliness or coverage.
+* **A range** shows the effect of up to 5% unknown time. The color uses
+  the lower bound. **—** means the target, pressure coverage or source was
+  insufficient. **0** means there was enough data to calculate zero.
+* **Provisional** identifies a score based on the protocol 9 saved record
+  layout pending hardware verification. Direct mode uses the observed
+  pressure stream. Brief gaps remain unknown. Charger and advertisement
+  readings alone cannot produce a score.
+* **Estimated time by region** explains any unavailable estimate. The
+  current processor does not infer position. With a validated processor,
+  each region is red at zero, amber at half its share of the target and
+  green at or above that share. For a two-minute target each share is
+  20 seconds. The brusher's left is shown on the left. Region times never
+  change the score.
+
+## Automations and privacy
+
+Use **Developer Tools → Actions → Oral-B Live → Get brushing sessions** to
+inspect a result. In an automation, request the response with this action.
+
+```yaml
+action: oralb_live.get_sessions
+data:
+  device_id: "replace_with_the_brush_device_id"
+  limit: 10
+response_variable: brushing
+```
+
+The response includes `schema_version`, `revision`, `revision_entity_id` and
+`sessions` in descending start order. Pass an optional `session_id` from
+`brushing.sessions[0].id` to retrieve one row by its stable local ID. Each
+row includes UTC start, duration and target in seconds, pressure totals,
+score bounds and analysis status. A later correction can revise an older row.
+Missing measurements are null. No raw packets are returned.
+
+People with read access to the brush's Last session entity can read its
+history, including any optional owner label. Each handle keeps its most
+recent 100 summaries in HA storage. HA backups can include those summaries.
+The administrator action `oralb_live.clear_history` requires the brush's
+`device_id` and `confirm: true`. It removes that brush's history and recent
+diagnostic capture and resets the cutoff. Existing sensors, Recorder,
+backups and the handle's memory are separate.
+
+See the [hardware test guide](../docs/io5-capture.md) for recording and replay.
+
+## Browser regression test
+
+With Node.js, Playwright and its Chromium browser installed, run
+`node tests/test_brushing_history_card.cjs` from the repository root.
+Set `CHROME_CHANNEL=chrome` to use an installed Chrome browser. The test
+supplies simulated HA responses and runs offline in both themes at three widths.

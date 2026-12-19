@@ -6,6 +6,24 @@ connections through Home Assistant's ESPHome, Shelly or other remote Bluetooth
 proxies. The night-light tester's `frames` subcommand is entirely offline and
 requires neither Bluetooth nor Bleak.
 
+## Replay a brushing capture
+
+Save a local [diagnostic export](../docs/io5-capture.md) from
+`oralb_live.export_capture`. Run the following from the repository root.
+
+```sh
+python tools/replay_capture.py oralb-capture-01.json
+```
+
+JSON replay requires only Python 3.10 or later. For a YAML response, install
+PyYAML and pass the YAML filename instead. The tool accepts the capture
+object, the action response, or a response nested under `response`. It
+uses the integration's decoders offline. The report lists payload lengths,
+negative force sample count, duplicate and conflicting ticks, per-channel
+sample rates, gaps and estimated missing time. It omits raw packet contents.
+The first arrival and gaps are in milliseconds. Device tick units are
+unverified. Keep captures private and out of version control.
+
 ## iO Sense diagnostic probe
 
 `iosense_probe.py` automatically finds a likely iO Sense charger, captures its

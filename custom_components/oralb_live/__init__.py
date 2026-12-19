@@ -5,18 +5,42 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.typing import ConfigType
 
-from .const import CONF_CONNECTION_MODE, DEFAULT_CONNECTION_MODE, DOMAIN
+from .const import (
+    CONF_CAPTURE_MOTION,
+    CONF_CONNECTION_MODE,
+    CONF_PROFILE,
+    CONF_SESSION_PROCESSOR,
+    DEFAULT_CONNECTION_MODE,
+    DOMAIN,
+)
 from .coordinator import OralBLiveCoordinator
+from .processing import PROCESSORS
+from .services import async_setup_services
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register actions once, independent of the number of handles."""
+    async_setup_services(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Oral-B Live from a config entry."""
     address: str = entry.data[CONF_ADDRESS]
     mode: str = entry.options.get(CONF_CONNECTION_MODE, DEFAULT_CONNECTION_MODE)
-    coordinator = OralBLiveCoordinator(hass, address, entry.title, mode)
+    coordinator = OralBLiveCoordinator(
+        hass, address, entry.title, mode,
+        capture_motion=entry.options.get(CONF_CAPTURE_MOTION, False),
+        profile=entry.options.get(CONF_PROFILE) or None,
+        processor=PROCESSORS.get(entry.options.get(CONF_SESSION_PROCESSOR, "summary_only")),
+    )
+    await coordinator.async_initialize_history()
     coordinator.async_start()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

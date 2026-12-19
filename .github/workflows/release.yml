@@ -46,11 +46,12 @@ jobs:
       - name: Build integration ZIP
         run: git archive --format=zip --output="$RUNNER_TEMP/oralb_live.zip" HEAD:custom_components/oralb_live
 
-      - name: Upload integration ZIP
+      - name: Upload integration ZIP and standalone Lovelace card
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: >-
           gh release upload "$RELEASE_TAG"
           "$RUNNER_TEMP/oralb_live.zip"
+          brushing-history-card/brushing-history-card.js
           --clobber

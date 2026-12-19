@@ -20,7 +20,40 @@
     "step": {
       "init": {
         "description": "Choose whether Home Assistant should cooperate with the charger/app or own the brush connection directly. A paired iO Sense is discovered and matched automatically.",
-        "data": { "connection_mode": "Connection mode" }
+        "data": {
+          "connection_mode": "Connection mode",
+          "capture_motion": "Capture raw motion and pressure in direct mode",
+          "session_processor": "Session processor",
+          "profile": "Brush owner (optional)"
+        },
+        "data_description": {
+          "capture_motion": "Keep the latest session in memory for 15 minutes for diagnostic export. Region estimation is unavailable.",
+          "profile": "Applies to new sessions. Leave empty for a shared handle."
+        }
+      }
+    }
+  },
+  "services": {
+    "get_sessions": {
+      "name": "Get brushing sessions",
+      "description": "Return saved sessions for one toothbrush, newest first.",
+      "fields": {
+        "device_id": { "name": "Toothbrush" },
+        "limit": { "name": "Maximum sessions" },
+        "session_id": { "name": "Local session ID", "description": "Return only this session." }
+      }
+    },
+    "export_capture": {
+      "name": "Export recent capture",
+      "description": "Return the latest direct motion and pressure recording with relative timestamps. Requires an administrator.",
+      "fields": { "device_id": { "name": "Toothbrush" } }
+    },
+    "clear_history": {
+      "name": "Clear brushing history",
+      "description": "Permanently remove this brush's saved rows and recent capture. Existing sensors and Recorder are unchanged. Requires an administrator.",
+      "fields": {
+        "device_id": { "name": "Toothbrush" },
+        "confirm": { "name": "Delete this brush's history" }
       }
     }
   },

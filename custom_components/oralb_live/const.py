@@ -42,6 +42,9 @@ def brush_firmware_version(
 # live data; everyone else gets silence. This is a firmware property of
 # the brush and cannot be engineered away, so it is a per-entry option.
 CONF_CONNECTION_MODE = "connection_mode"
+CONF_CAPTURE_MOTION = "capture_motion"
+CONF_PROFILE = "profile"
+CONF_SESSION_PROCESSOR = "session_processor"
 # Home Assistant direct: seize and hold the brush slot for notification-rate
 # data; the iO Sense display and phone app cannot use the brush simultaneously.
 CONNECTION_MODE_LIVE = "live"

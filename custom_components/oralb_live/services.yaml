@@ -1,0 +1,28 @@
+get_sessions:
+  fields:
+    device_id: &brush
+      required: true
+      selector:
+        device:
+          filter:
+            - integration: oralb_live
+    limit:
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 100
+          mode: box
+    session_id:
+      selector:
+        text:
+export_capture:
+  fields:
+    device_id: *brush
+clear_history:
+  fields:
+    device_id: *brush
+    confirm:
+      required: true
+      selector:
+        boolean:

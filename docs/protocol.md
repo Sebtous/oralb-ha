@@ -212,7 +212,13 @@ At connection setup, Oral-B Live subscribes to:
 - `FF08` timer;
 - `FF09` pacer sector;
 - `FF0B` pressure;
-- optional `FF05` battery and `FF0A` smiley notifications.
+- optional `FF05` battery and `FF0A` smiley notifications,
+- optional `FF0D` motion notifications in [direct capture mode](io5-capture.md).
+
+The direct client processes every FF0B sample locally. While the pressure
+category stays the same, live force and drive attributes update about once
+per second. Category changes are published immediately. FF0D packets stay
+in the opt-in buffer and never trigger a state update.
 
 It also performs initial reads of `FF02`, `FF05`, `FF08`, `FF0A`, `FF0B`,
 `FF25`, `FF26`, `FF2B` and `FF2D`. These populate identity, battery
