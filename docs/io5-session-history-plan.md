@@ -91,7 +91,8 @@ other households. The numeric thresholds below are proposed acceptance tests.
 **New sessions only.** Keep a per-handle start date. Skip older unmatched
 saved records in the card history while preserving normal Last session
 behavior. Do not query or import Recorder. Check a new session against the
-brush's Last session entity after the normal 20-second pause window.
+brush's Last session entity immediately after a confirmed stop at or beyond
+the brush's target. For other stops, allow the 20-second pause window.
 
 **Durable implementation.** Add a small, testable `history.py` in
 [`custom_components/oralb_live`](../custom_components/oralb_live/).
@@ -152,9 +153,9 @@ Only A's measurements and revision change. The daily count remains two.
 
 ### Brushing History card
 
-![Brushing History design with a green 88, an estimated range, red and amber scores, and an unavailable score](images/io5-brushing-history-preview.png)
+![Original Brushing History design with simulated sessions](images/io5-brushing-history-preview.png)
 
-*Design reference with simulated sessions. The mouth graphic illustrates
+*The original mockup predates single scores. The mouth graphic illustrates
 the view when a validated processor can supply estimates.*
 
 Build this [companion card](https://contributors.home-assistant.io/frontend/custom-ui/card/)
@@ -172,10 +173,10 @@ so the same interface could support a future upstream view.
   from red at 0 through amber at 50 to green at 100. In the expanded row,
   repeat the larger value out of 100 beside “Time and pressure only”.
   Preserve the number and an accessible label in both themes.
-* Show both bounds for a range. Use its lower bound for color and explain
-  the missing time. Give an unavailable score a neutral gray dash and a
+* Use the single score for color. Show missing time in the pressure bar.
+  Give an unavailable score a neutral gray dash and a
   reason in the detail view. A measured zero still gets a red **0**.
-  The backend supplies numeric bounds and the reason. The card owns color
+  The backend supplies the score and the reason. The card owns color
   and formatting, so a change of theme cannot change the score.
 * Expand one row at a time. Show the pressure bar and seconds for normal,
   low, high and unknown, along with source, target and pauses if known.
@@ -292,18 +293,20 @@ changes. A later brush-reported target takes priority.
 
 Let `D` be active seconds, `T` the effective target, `N` confirmed normal
 pressure seconds and `U` seconds with unknown pressure. For positive, valid
-`D` and `T`, use the following proposed version 1.
+`D` and `T`, use version 2.
 
 ```text
 duration_fraction = min(D / T, 1)
-lower = 100 × duration_fraction × N / D
-upper = 100 × duration_fraction × (N + U) / D
+score = 100 × duration_fraction × N / (D − U)
 ```
 
-Return `score` with numeric bounds `lower` and `upper`, a formula `version`
-and a nullable `reason`. Round each bound to the nearest integer, with ties rounded up.
-Show a single number when the rounded bounds agree. Otherwise show a range.
-Return null bounds and a reason when more than 5% is missing, the target
+Return `score.value` rounded once to the nearest integer, with ties rounded
+up. For compatibility, `lower` and `upper` both mirror this value. Project
+the observed pressure ratio over small gaps and preserve the original
+measurements. Recompute older scores at startup. The live card uses
+`score.main_loss` for one tip. Compare the time shortfall with the low and
+high pressure seconds scaled by `D / (D − U)` to identify the largest loss.
+Return a null value and a reason when more than 5% is missing, the target
 is unknown, or the source cannot distinguish all three pressure states.
 For FF29 on protocols 7, 8 and 9, derive normal time as duration minus low
 and high after consistency checks. Mark protocol 9 saved scores provisional
@@ -446,7 +449,7 @@ out of the UI and retain the same time and pressure score.
    Test unknown target, all-low pressure, negative startup force, a missing
    interval, passive-only data, device isolation, permission denial and a
    late change to a previous row. Check the provisional label on protocol 9 saved records.
-   Check 0, 50, 100, a range and a missing score in both themes at phone
+   Check 0, 50, 100, a score with a small gap and a missing score in both themes at phone
    and desktop widths. The dashboard must work with region analysis disabled.
 3. **Separate opt-in change** — FF0D capture and FF0B publication control.
    Add sanitized firmware-42 fixtures to [protocol tests](../tests/test_protocol.py)

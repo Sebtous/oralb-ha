@@ -87,7 +87,9 @@ and prevents an outstanding read from taking over the charger's data.
    continuation or increase the recorded duration. The coordinator pushes
    updates to brush sensors through Home Assistant dispatcher signals.
    The bridge publishes charger diagnostics separately.
-3. **Resolve a stop.** A normal stop opens the 20-second pause window.
+3. **Resolve a stop.** A confirmed motor stop at or beyond the brush's
+   target publishes the result immediately. Earlier stops and unknown
+   targets open the 20-second pause window.
    Live state can change immediately while history waits for evidence of
    continuation or a reset. [Session reconciliation](#session-reconciliation)
    describes deadline crossings and missed stops.
@@ -1104,7 +1106,13 @@ session changes the current day's count. A duplicate record does not move it
 again. Before a config entry reload, the coordinator publishes a stopped
 session while the sensors can still save it for restoration.
 
-A physical stop opens a 20-second pause window. Two advancing timer
+Reaching the brush's target leaves the motor session active. Once the
+brush reports a stop at or beyond that target, publish the session
+immediately. A final timer notification arriving just after the stop can
+also satisfy the target. A restart can count separately. A history fallback
+target is used only for scoring.
+
+An earlier stop or an unknown target opens a 20-second pause window. Two advancing timer
 samples can confirm continuation. A coherent reset, including one first
 seen several seconds into a new bridge session, can establish a new session.
 Merged fragments retain the original start, sectors and pressure summaries.

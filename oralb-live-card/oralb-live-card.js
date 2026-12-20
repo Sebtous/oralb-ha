@@ -58,6 +58,9 @@ ha-card {
 .bb-charge .bb-big {font-size:14.483cqw;letter-spacing:-.025em}
 .bb-charge small {font-size:.64em;letter-spacing:-0.155cqw;margin-left:0.828cqw;font-weight:500}
 .bb-charge .bb-pulsing {animation:bb-cell 1.5s ease-in-out infinite}
+.bb-unavailable .bb-battery {margin-top:0}
+.bb-unavailable .bb-title svg {color:var(--quiet)}
+.bb-wake {margin-top:2.6cqw;width:90%;color:var(--quiet);font-size:3.64cqw;line-height:1.4;text-wrap:balance}
 .bb-ready .bb-art {width:46.552cqw;height:39.828cqw;margin:2.483cqw 0 3.103cqw;display:block;
   --line:${dark ? "#354e65" : "#35536c"};--skin:${dark ? "#cde3ed" : "#e4f2f7"};
   --shade:${dark ? "#99c3d6" : "#bbdce9"};--hair:${dark ? "#71abc4" : "#5897b1"};
@@ -71,6 +74,9 @@ ha-card {
 .bb-dial strong {font-size:calc(1cqw * var(--score-size));line-height:1.1;font-weight:650;letter-spacing:-.02em;color:var(--score-ink)}
 .bb-total {display:flex;align-items:center;gap:3.103cqw}
 .bb-total strong {font-size:9.517cqw;font-weight:600;line-height:1;letter-spacing:-.02em}
+.bb-with-tip .bb-dial {width:40cqw;margin:2.5cqw 0}
+.bb-tip {max-width:92%;gap:1.15cqw;margin-top:3cqw;font-size:3.7cqw;line-height:1.35;color:var(--quiet);text-wrap:balance}
+.bb-tip svg {flex:none;width:1.25em;height:1.25em;color:var(--blue)}
 .bb-confetti {position:absolute;inset:0;width:100%;height:100%;pointer-events:none;
   mask-image:radial-gradient(ellipse 29% 42% at center,transparent 58%,#000 89%),
     linear-gradient(to right,#000 15%,transparent 24% 76%,#000 85%),
@@ -239,14 +245,18 @@ const EN = {
   device: "Brush device", choose: "Select an Oral-B Live toothbrush", missing: "Toothbrush unavailable",
   sectors: "Sectors", order: "Sector order", up: "Move up", down: "Move down",
   follows: "The brush’s sector count takes priority when available.",
-  threshold: "Confetti above", confirmed: "Confirmed single scores only",
+  threshold: "Confetti above", confirmed: "Confirmed scores only",
   invalid: "Choose 4 or 6 sectors, use each sector once and set a threshold from 0 to 100.",
   charging: "Charging", target: "Target time", start: "Start brushing", paused: "Paused",
+  unavailable: "Unavailable", wake: "The brush may be asleep. Press the on/off button to wake it.",
   pressure: "PRESSURE", low: "Pressure too low", normal: "Pressure just right", high: "Pressure too high",
   unknown: "Pressure unknown", elapsed: "Brushing time", prompt: "Pacer prompt",
   upper_left: "Upper left", upper_front: "Upper front", upper_right: "Upper right",
   lower_left: "Lower left", lower_front: "Lower front", lower_right: "Lower right",
-  complete: "Session complete", score: "Score", range: "Score range", provisional: "Provisional",
+  complete: "Session complete", score: "Score", pending: "Waiting for score…", provisional: "Provisional",
+  longer: t => `Brush ${t} longer next time.`,
+  ease: t => `Ease off a little. Pressure was high for ${t}.`,
+  firmer: t => `Press a little more. Pressure was low for ${t}.`,
   noLive: "No live data", partial: "Insufficient live data", noScore: "Score unavailable",
   noHistory: "Session history unavailable",
 };
@@ -254,14 +264,18 @@ const NL = {
   device: "Tandenborstel", choose: "Kies een Oral-B Live-tandenborstel", missing: "Tandenborstel niet beschikbaar",
   sectors: "Sectoren", order: "Volgorde van de sectoren", up: "Omhoog", down: "Omlaag",
   follows: "Het aantal sectoren van de borstel heeft voorrang als het bekend is.",
-  threshold: "Confetti bij een score boven", confirmed: "Alleen bij een bevestigde, exacte score",
+  threshold: "Confetti bij een score boven", confirmed: "Alleen bij een bevestigde score",
   invalid: "Kies 4 of 6 sectoren, gebruik elke sector één keer en kies een drempel van 0 tot 100.",
   charging: "Opladen", target: "Poetsdoel", start: "Begin met poetsen", paused: "Gepauzeerd",
-  pressure: "POETSDRUK", low: "Te weinig druk", normal: "Goede poetsdruk", high: "Te veel druk",
-  unknown: "Poetsdruk onbekend", elapsed: "Poetstijd", prompt: "Poetssector",
+  unavailable: "Niet beschikbaar", wake: "De borstel staat mogelijk in de slaapstand. Druk op de aan-uitknop om hem te activeren.",
+  pressure: "DRUK", low: "Te weinig druk", normal: "Goede druk", high: "Te veel druk",
+  unknown: "Druk onbekend", elapsed: "Poetstijd", prompt: "Poetssector",
   upper_left: "Linksboven", upper_front: "Voortanden boven", upper_right: "Rechtsboven",
   lower_left: "Linksonder", lower_front: "Voortanden onder", lower_right: "Rechtsonder",
-  complete: "Poetsbeurt voltooid", score: "Score", range: "Scorebereik", provisional: "Voorlopig",
+  complete: "Poetsbeurt voltooid", score: "Score", pending: "Wachten op score…", provisional: "Voorlopig",
+  longer: t => `Poets de volgende keer ${t} langer.`,
+  ease: t => `Druk iets minder hard. De druk was ${t} te hoog.`,
+  firmer: t => `Druk iets harder. De druk was ${t} te laag.`,
   noLive: "Geen livegegevens", partial: "Onvoldoende livegegevens", noScore: "Score niet beschikbaar",
   noHistory: "Poetsgeschiedenis niet beschikbaar",
 };
@@ -432,8 +446,8 @@ function updateLive(stage, data, prompt, tr, dark) {
   }
 }
 
-function charging(value, tr, dark) {
-  const pct = value != null && value >= 0 && value <= 100 ? Math.round(value) : null;
+function batteryScreen(value, tr, dark, unavailable = false) {
+  const pct = !unavailable && value != null && value >= 0 && value <= 100 ? Math.round(value) : null;
   const filled = pct == null ? 0 : Math.max(1, Math.ceil(pct / 10));
   const h = hue(pct);
   const color = dark ? `hsl(${h} 77% 59%)` : `hsl(${h} 76% 43%)`;
@@ -442,13 +456,15 @@ function charging(value, tr, dark) {
     bars += `<rect x="${19+i*25}" y="18" rx="4" width="20" height="90"
       fill="${i < filled ? color : "var(--rail)"}" class="${pct < 100 && i === filled-1 ? "bb-pulsing" : ""}"/>`;
   }
-  return `<div class="bb-screen bb-charge">
-    <div class="bb-big">${pct == null ? "—" : pct+"<small>%</small>"}</div>
+  const offline = glyph("M3 3l18 18M12 8V2l5 5-2.5 2.5M6 18l6-6v10l5-5");
+  return `<div class="bb-screen bb-charge${unavailable ? " bb-unavailable" : ""}">
+    ${unavailable ? "" : `<div class="bb-big">${pct == null ? "—" : pct+"<small>%</small>"}</div>`}
     <svg class="bb-battery" viewBox="0 0 302 126" aria-hidden="true">
       <rect x="6" y="5" width="271" height="116" rx="18" stroke="var(--quiet)" fill="none" stroke-width="6"/>
       <path d="M288 43 Q299 43 299 55 V71 Q299 83 288 83Z" fill="var(--quiet)"/>${bars}
     </svg>
-    <div class="bb-title bb-inline">${bolt}${tr.charging}</div>
+    ${pct === 100 ? "" : `<div class="bb-title bb-inline">${unavailable ? offline + tr.unavailable : bolt + tr.charging}</div>`}
+    ${unavailable ? `<div class="bb-wake">${tr.wake}</div>` : ""}
   </div>`;
 }
 
@@ -459,14 +475,37 @@ function ready(goal, tr) {
   </div>`;
 }
 
-function scoreInfo(row, tr) {
+function improvement(row, tr) {
+  // Use the same pressure summary that produced the score, including FF29 corrections.
+  const {pressure, score} = row;
+  const format = seconds => {
+    if (!Number.isFinite(seconds) || seconds <= 0) return "";
+    return seconds.toLocaleString(tr === NL ? "nl" : "en",
+      {maximumFractionDigits:seconds < .1 ? 3 : 1}) + " s";
+  };
+  let t;
+  switch (score.main_loss) {
+    case "duration":
+      t = format(row.target_duration_seconds - row.duration_seconds);
+      return t && tr.longer(t);
+    case "high_pressure":
+      t = format(pressure?.high_seconds);
+      return t && tr.ease(t);
+    case "low_pressure":
+      t = format(pressure?.low_seconds);
+      return t && tr.firmer(t);
+    default: return "";
+  }
+}
+
+function scoreInfo(row, tr, threshold) {
   const {lower, upper, provisional, reason} = row.score || {};
-  if ([lower, upper].every(Number.isInteger) && lower >= 0 && upper <= 100 && lower <= upper) {
-    const range = lower !== upper;
+  const value = row.score?.value ?? (lower === upper ? lower : null);
+  if (Number.isInteger(value) && value >= 0 && value <= 100 && !reason) {
     return {
-      value:lower, label:range ? lower+"–"+upper : String(lower),
-      confirmed:!range && provisional === false && !reason,
-      note:[range && tr.range, provisional && tr.provisional].filter(Boolean).join(" · "),
+      value, label:String(value), confirmed:provisional === false,
+      note:provisional ? tr.provisional : "",
+      tip:value < threshold ? improvement(row, tr) : "",
     };
   }
   const observed = row.live_pressure ?? row.pressure;
@@ -479,13 +518,14 @@ function scoreInfo(row, tr) {
 }
 
 function complete(seconds, score, tr, dark) {
-  const {value, label, note} = score;
+  const {value, label, note, tip} = score;
   const h = hue(value);
   const ink = value == null ? "var(--quiet)" :
     dark ? `hsl(${h} 86% 74%)` : `hsl(${h} 84% ${value < 40 ? 33 : 23}%)`;
   const ring = dark ? ink : `hsl(${h} 76% 40%)`;
   const check = glyph("M4.5 12.5 10 18 20 6",'class="bb-check"');
-  return `<div class="bb-screen bb-recap" style="--score-ink:${ink}">
+  const bulb = glyph("M9 17c0-3-4-4-4-9a7 7 0 0 1 14 0c0 5-4 6-4 9H9Zm0 3h6m-5 3h4");
+  return `<div class="bb-screen bb-recap${tip ? " bb-with-tip" : ""}" style="--score-ink:${ink}">
     <div class="bb-title bb-inline">${tr.complete}${check}</div>
     <div class="bb-dial">
       <svg aria-hidden="true" viewBox="0 0 200 200"><g fill="none" stroke-width="10">
@@ -497,6 +537,7 @@ function complete(seconds, score, tr, dark) {
       <div class="bb-label">${tr.score}${value == null ? "" : " / 100"}</div>
     </div>
     <div class="bb-total"><span class="bb-label">${tr.elapsed}</span><strong class="bb-clock">${roundedTime(seconds)}</strong></div>
+    ${tip ? `<div class="bb-tip bb-inline">${bulb}<span>${tip}</span></div>` : ""}
     ${note ? `<div class="bb-reason">${note}</div>` : ""}
   </div>`;
 }
@@ -560,8 +601,8 @@ function confetti(recap, dark) {
   };
 }
 
-// The integration publishes Last session only after its pause window. A clock stall
-// freezes the display. Only a matching history record can finish the session.
+// Only a motor stop can skip the pause window. A clock stall just freezes
+// the display. Only a matching history record can supply the score.
 const STALL_MS = 4000;
 const HISTORY_CHECK_MS = 21000;
 const RECAP_MS = 30000;
@@ -662,7 +703,8 @@ class OralBLiveCard extends HTMLElement {
     const menu = data.state === "selection_menu" && !data.assumed;
     const advance = data.time != null && old?.time != null && data.time > old.time;
     const started = motor && (old?.state !== "running" || old.assumed);
-    const tick = motor && data.time != null && data.time !== old?.time;
+    // At docking the timer can reset just before the state leaves "running".
+    const tick = motor && data.time > 0 && data.time !== old?.time;
     // A pickup can still carry the previous timer. A menu alone is not a run.
     const menuTick = menu && old?.state === "selection_menu" && advance;
     const wasStopped = this.run?.stopped;
@@ -686,6 +728,7 @@ class OralBLiveCard extends HTMLElement {
         if (data.time > this.run.live.time) {
           this.run.live = {...this.run.live, time:data.time, sector:null, sectorTime:null};
         }
+        if (data.goal && !this.run.live.goal) this.run.live = {...this.run.live, goal:data.goal};
         if (!wasStopped) this.pause();
       } else {
         this.run.live = {...data, time:this.run.live.time};
@@ -712,12 +755,20 @@ class OralBLiveCard extends HTMLElement {
     }, STALL_MS);
   }
 
+  stoppedAtTarget() {
+    const {state, assumed} = this.data;
+    const live = this.run?.live;
+    return this.run?.stopped && live.goal > 0 && live.time >= live.goal &&
+      !assumed && (["idle","charging","session_summary","post_brushing_summary","charge_forbidden"].includes(state) ||
+        (state === "selection_menu" && live.state === "running"));
+  }
+
   pause() {
     if (!this.run || this.run.stopped) return;
     clearTimeout(this.stall);
     this.run.stopped = true;
-    if (this.data.last && (this.data.last !== this.run.baseline ||
-        this.data.duration > this.run.duration)) this.fetchHistory();
+    if (this.stoppedAtTarget() || (this.data.last && (this.data.last !== this.run.baseline ||
+        this.data.duration > this.run.duration))) this.fetchHistory();
     // Also recover when a revision event was missed or the sensor is disabled.
     this.checkHistory = setTimeout(() => this.fetchHistory(), HISTORY_CHECK_MS);
     this.expire = setTimeout(() => {
@@ -786,27 +837,34 @@ class OralBLiveCard extends HTMLElement {
     if (!this.isConnected || !this.data || !this.config) return;
     const tr = this.tr, data = this.data;
     let key, markup, prompt, celebrate = false;
-    if (!this.config.device_id || !this.ids.toothbrush_state) {
+    if (!this.config.device_id) {
       key = "device";
-      markup = () => `<div class="bb-screen message">${this.config.device_id ? tr.missing : tr.choose}</div>`;
+      markup = () => `<div class="bb-screen message">${tr.choose}</div>`;
+    } else if (this.recap) {
+      const score = scoreInfo(this.recap, tr, this.config.confetti_threshold);
+      const duration = this.recap.duration_seconds;
+      key = "done" + JSON.stringify([duration,score]);
+      markup = () => complete(duration, score, tr, this.dark);
+      celebrate = score.confirmed && score.value > this.config.confetti_threshold && !this.motion.matches;
+    } else if (!data.state || data.assumed || ["unknown","unavailable","sleeping","transport"].includes(data.state)) {
+      // The integration can retain an assumed "charging" state after losing contact.
+      key = "unavailable";
+      markup = () => batteryScreen(null, tr, this.dark, true);
+    } else if (this.stoppedAtTarget()) {
+      // Avoid flashing Paused while the confirmed result travels through HA.
+      const {live, historyError} = this.run;
+      const score = {value:null, label:historyError ? "—" : "…", note:historyError ? tr.noHistory : tr.pending};
+      key = "stopped" + live.time + historyError;
+      markup = () => complete(live.time, score, tr, this.dark);
     } else if (this.run) {
       const {live, stopped, historyError} = this.run;
       prompt = pacer(live, this.config);
       key = [stopped, prompt.index, prompt.order.join(), historyError].join("/");
       markup = () => liveLayout(prompt, stopped, tr) +
         (stopped && historyError ? `<div class="history-error" role="status">${tr.noHistory}</div>` : "");
-    } else if (this.recap) {
-      const score = scoreInfo(this.recap, tr);
-      const duration = this.recap.duration_seconds;
-      key = "done" + JSON.stringify([duration,score]);
-      markup = () => complete(duration, score, tr, this.dark);
-      celebrate = score.confirmed && score.value > this.config.confetti_threshold && !this.motion.matches;
     } else if (data.state === "charging") {
       key = "charge" + data.battery;
-      markup = () => charging(data.battery, tr, this.dark);
-    } else if (!data.state || data.state === "unavailable") {
-      key = "missing";
-      markup = () => `<div class="bb-screen message">${tr.missing}</div>`;
+      markup = () => batteryScreen(data.battery, tr, this.dark);
     } else {
       key = "ready" + data.goal;
       markup = () => ready(data.goal, tr);
@@ -972,6 +1030,6 @@ if (!customElements.get("oralb-live-card")) {
   window.customCards = window.customCards || [];
   window.customCards.push({
     type:"oralb-live-card", name:"Oral-B Live",
-    description:language() === NL ? "Poetstijd, poetsdruk, sectoren en score." : "Live timer, pressure, sectors and session score.",
+    description:language() === NL ? "Poetstijd, druk, sectoren en score." : "Live timer, pressure, sectors and session score.",
   });
 }

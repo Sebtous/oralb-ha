@@ -14,7 +14,7 @@ The card works independently of Toothbrush Card and Brushing History.
    `/config/www/oralb-live-card.js`. If you create the `www` directory for the
    first time, restart Home Assistant. No build step is required.
 3. Under **Settings → Dashboards → ⋮ → Resources**, register
-   `/local/oralb-live-card.js?v=1` as a **JavaScript module**. Enable
+   `/local/oralb-live-card.js?v=2` as a **JavaScript module**. Enable
    Advanced mode in your profile if the resource controls are hidden.
    Refresh the dashboard on the panel. On updates, replace the file and
    increment the URL's version.
@@ -27,15 +27,19 @@ The card works independently of Toothbrush Card and Brushing History.
 
 Kopieer [oralb-live-card.js](oralb-live-card.js) naar
 `/config/www/oralb-live-card.js`. Voeg onder **Instellingen → Dashboards →
-⋮ → Bronnen** de URL `/local/oralb-live-card.js?v=1` toe als JavaScript-module.
+⋮ → Bronnen** de URL `/local/oralb-live-card.js?v=2` toe als JavaScript-module.
 Vernieuw het dashboard, voeg **Oral-B Live** toe en kies je tandenborstel.
 Zet de taal van het Home Assistant-profiel op het wandpaneel op Nederlands.
 De kaart en de instellingen volgen die taal automatisch.
 
 Het aantal sectoren van de borstel heeft voorrang. De kleuren tonen hoeveel
 tijd er voor elke sector is verstreken. De kaart meet geen tandpositie.
-Drie grijze balkjes betekenen dat de poetsdruk onbekend is. Bij een pauze
+Drie grijze balkjes betekenen dat de druk onbekend is. Bij een pauze
 verdwijnt de drukindicator en knippert de verstreken poetstijd.
+De timer loopt door als je het poetsdoel bereikt. Stop je daarna, dan
+verschijnt het resultaat meteen. Onder de confettidrempel zie je één tip
+voor de volgende poetsbeurt. Bij een onbereikbare borstel toont de kaart
+een grijze batterij met een korte uitleg.
 
 ## Optional YAML configuration
 
@@ -65,6 +69,9 @@ confetti_threshold: 80
 
 - **Charging** shows the reported battery percentage. The last bar pulses
   until full. A dash means no battery reading.
+- **Unavailable** shows a gray battery without a percentage when the brush
+  is asleep, unreachable or only has a retained state. Press the on/off
+  button to wake it.
 - **Start brushing** shows the brush's target when available. Start the
   brush to begin. The card sends no commands to the brush.
 - **Brushing** counts up using the brush timer. The blue outline follows
@@ -77,17 +84,21 @@ confetti_threshold: 80
   or tall red for high. All three are gray when the reading is inconclusive.
   Bluetooth broadcasts can establish high pressure only.
 - **Paused** freezes and flashes the elapsed time and hides pressure.
-  The card infers a pause from a motor stop or four seconds of timer
-  inactivity. A gap in Bluetooth updates can briefly look like a pause.
-  A continuing timer resumes the live display.
-- **Session complete** appears after an observed session is confirmed by
-  `oralb_live.get_sessions`, normally about 20 seconds after stopping.
-  The card shows the same duration, score, range or provisional status as
+  Stopping early or without a known brush target leaves 20 seconds to resume.
+  Four seconds of timer inactivity can also look like a pause. A continuing
+  timer resumes the live display.
+- **Session complete** appears immediately when the motor stops at or beyond
+  the brush's target. Keep brushing past the target and the timer keeps
+  counting up. A restart after completion may count as a new session.
+  The card reads the confirmed result from `oralb_live.get_sessions`.
+  It shows the same duration, single score and provisional status as
   [Brushing History](../brushing-history-card/README.md#reading-the-card).
   The integration may score a session using its history fallback even when
-  the live target was unknown. Confetti repeats throughout the 30-second
-  recap. A new brushing session takes priority. The display then returns
-  to charging when docked or the start prompt otherwise.
+  the live target was unknown. Below the confetti threshold, one tip highlights
+  the largest loss from duration, high pressure or low pressure. At the
+  threshold there is no effect. Above it, confirmed scores get repeating
+  confetti. The recap lasts 30 seconds from confirmation unless a new
+  brushing session starts first.
 
 The card looks up sensors by device and translation key, so custom entity
 names work. It reads completed history after a stop and on relevant changes.

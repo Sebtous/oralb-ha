@@ -18,7 +18,7 @@ sessions from Home Assistant, including when the toothbrush is asleep.
    it for the first time, restart HA after copying. There is no build step.
 3. Enable **Advanced mode** in your HA user profile if the resource controls
    are hidden. Under **Settings → Dashboards → ⋮ → Resources**, add
-   `/local/brushing-history-card.js?v=4` as a **JavaScript module**. Refresh
+   `/local/brushing-history-card.js?v=5` as a **JavaScript module**. Refresh
    the dashboard. For a YAML-managed dashboard, register the same URL with
    `type: module` in your Lovelace resources.
 4. Edit your dashboard, add **Brushing History**, and select the toothbrush.
@@ -41,8 +41,10 @@ Updating the integration from upstream can replace the fork and its actions.
 
 ## Reading the card
 
-History begins with new sessions after installation. Wait for the pause
-window, normally 20 seconds, after stopping. The newest session opens first.
+History begins with new sessions after installation. A confirmed stop at or
+beyond the brush's target adds the session immediately. Earlier stops and
+sessions with an unknown brush target have a 20-second pause window.
+The newest session opens first.
 Select a row to expand or collapse it. Dates use the HA time zone. The
 card refreshes on reconnect and when the brush's history revision changes.
 
@@ -63,13 +65,14 @@ card refreshes on reconnect and when the brush's history revision changes.
   and recalculates eligible scores. It preserves brush-reported targets.
   A later saved record with an actual target replaces the fallback. No
   brush setting, live target entity or Recorder data is changed.
-* **Score** is 100 × normal-pressure seconds divided by the greater of
-  target and active seconds, rounded to the nearest integer with halves
-  rounded up. For 105 normal seconds in a two-minute session with a
-  two-minute target, that gives 88. This is a routine metric. It cannot
-  establish cleanliness or coverage.
-* **A range** shows the effect of up to 5% unknown time. The color uses
-  the lower bound. **—** means the data was insufficient for a score.
+* **Score** multiplies the fraction of target time completed (capped at 100%)
+  by the percentage of measured pressure time that was normal. Round once,
+  with halves rounded up. Up to 5% missing time is estimated at the measured
+  ratio. The pressure bar still shows those seconds as unknown. For example,
+  90 normal seconds out of 114 measured during a 120-second session with a
+  120-second target gives 79. This metric cannot establish cleanliness or
+  coverage. Existing history is rescored on integration startup.
+* **—** means the data was insufficient for a score.
   **0** means there was enough data to calculate zero.
 * **Provisional** identifies a score based on the protocol 9 saved record
   layout pending hardware verification. Direct mode uses the observed
@@ -116,7 +119,8 @@ The response includes `schema_version`, `revision`, `revision_entity_id` and
 `brushing.sessions[0].id` to retrieve one row by its stable local ID. Each
 row includes UTC start, duration and target in seconds, `target_source`
 (`FF26`, `FF29` or `fallback`), pressure totals,
-score bounds and analysis status. A later correction can revise an older row.
+`score.value`, `score.main_loss` and analysis status. A later correction
+can revise an older row.
 Missing measurements are null. No raw packets are returned.
 
 People with read access to the brush's Last session entity can read its

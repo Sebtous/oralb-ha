@@ -36,7 +36,6 @@ const STYLE = `
     color:var(--score-ink)
   }
   .history .bh-score {font-size:18px;line-height:32px;letter-spacing:-.4px;font-weight:700;border-radius:10px;background:var(--score-fill);white-space:nowrap}
-  .history .bh-score.bh-range {font-size:16px}
   .history .bh-missing {background:var(--line);color:var(--soft);font-weight:500}
   .history .bh-arrow {width:8px;height:8px;justify-self:end;margin:0 3px 4px 0;border-right:1.8px solid var(--soft);border-bottom:1.8px solid var(--soft);transform:rotate(45deg)}
   .history [aria-expanded=true] .bh-arrow {transform:rotate(225deg);margin:4px 3px 0 0}
@@ -75,7 +74,6 @@ const STYLE = `
     .history .bh-key {font-size:11px}
     .history .bh-cols {gap:4px;grid-template-columns:1.25fr 1fr 1fr 64px 11px}
     .history .bh-key>span:nth-child(4),.history .bh-score {width:64px}
-    .history .bh-score.bh-range {font-size:14px}
     .history .bh-when small {font-size:11px}
     .history .bh-warning {font-size:10px;gap:2px}
   }
@@ -91,7 +89,6 @@ const STYLE = `
   .history .bh-score small {font-size:10px;font-weight:500;line-height:14px;margin-top:-5px;padding-bottom:3px;letter-spacing:normal}
   .history .bh-key>span:nth-child(4),.history .bh-score {max-width:100%}
   @container (max-width:370px) {
-    .history .bh-score.bh-range {font-size:13px}
     .history .bh-score small {font-size:9px}
   }
 `;
@@ -162,19 +159,20 @@ const duration = n => Math.floor(n / 60) + ":" + String(n % 60).padStart(2, "0")
 
 function badge(score) {
   const {lower, upper, provisional} = score || {};
-  if (![lower,upper].every(Number.isInteger) || lower < 0 || upper > 100 || upper < lower) {
+  // During a rolling update only accept an old score if it was unambiguous.
+  const value = score?.value ?? (lower === upper ? lower : null);
+  if (!Number.isInteger(value) || value < 0 || value > 100 || score.reason) {
     return {markup:'<span class="bh-score bh-missing">—</span>', label:"Score unavailable",
       note:REASONS[score?.reason] || "Score unavailable"};
   }
-  const range = lower !== upper;
-  const text = range ? lower + "–" + upper : String(lower);
-  const depth = lower <= 50 ? 36 - lower * .23 : 24.5 - Math.min(5,(lower - 50)*.25);
-  const style = `--h:${gradientHue(lower)};--depth:${depth}%`;
+  const text = String(value);
+  const depth = value <= 50 ? 36 - value * .23 : 24.5 - Math.min(5,(value - 50)*.25);
+  const style = `--h:${gradientHue(value)};--depth:${depth}%`;
   return {
-    markup:`<span class="bh-score bh-colour${range ? " bh-range" : ""}" style="${style}">${text}${provisional ? "<small>Provisional</small>" : ""}</span>`,
+    markup:`<span class="bh-score bh-colour" style="${style}">${text}${provisional ? "<small>Provisional</small>" : ""}</span>`,
     label:(provisional ? "Provisional score " : "Score ") + text + " out of 100",
     note:`<strong class="bh-colour" style="${style}">${text}<small> / 100</small></strong>
-      <span>Time and pressure only${range ? "<br>Range reflects missing data" : ""}
+      <span>Time and pressure only
       ${provisional ? "<br>Provisional · protocol 9 saved summary" : ""}</span>`,
   };
 }

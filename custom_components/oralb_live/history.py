@@ -12,34 +12,49 @@ from .const import DEFAULT_HISTORY_FALLBACK_SECONDS
 
 HISTORY_LIMIT = 100
 SCHEMA_VERSION = 1
-SCORE_VERSION = 1
+SCORE_VERSION = 2
 RecordKey = tuple[int, int, int]
 
 
 def score(duration: int, target: int | None, pressure: dict) -> dict:
-    """Calculate conservative bounds in integer milliseconds, rounding halves up."""
+    """Score target completion times the observed normal-pressure fraction."""
     result = {
-        "version": SCORE_VERSION, "lower": None, "upper": None, "reason": None,
+        "version": SCORE_VERSION, "value": None, "main_loss": None, "reason": None,
+        # Older installed cards read these fields. Both always mean the same score.
+        "lower": None, "upper": None,
         "provisional": pressure.get("provisional", False),
     }
-    if not target or target < 1:
+    if type(target) is not int or target < 1:
         return {**result, "reason": "unknown_target"}
     if reason := pressure.get("reason"):
         return {**result, "reason": reason}
-    values = (pressure.get("normal_seconds"), pressure.get("unknown_seconds"))
+    values = tuple(
+        pressure.get(f"{key}_seconds") for key in ("normal", "unknown", "high", "low")
+    )
     if any(type(n) not in (int, float) or not isfinite(n) or n < 0 for n in values):
         return {**result, "reason": "invalid_pressure"}
-    normal, missing = (round(n * 1000) for n in values)
-    if normal + missing > duration * 1000:
+    normal, missing, high, low = (round(n * 1000) for n in values)
+    observed = duration * 1000 - missing
+    # Each of the four times is independently rounded to a millisecond.
+    if normal > observed or abs(normal + high + low - observed) > 2:
         return {**result, "reason": "invalid_pressure"}
     if duration <= 0 or missing * 20 > duration * 1000:
         return {**result, "reason": "incomplete_pressure"}
-    denominator = max(duration, target) * 1000
-
-    def points(ms: int) -> int:
-        return (ms * 200 + denominator) // (2 * denominator)
-
-    return {**result, "lower": points(normal), "upper": points(normal + missing)}
+    # Project the measured ratio over small gaps without changing the saved
+    # pressure times. Round only the final score, with ties rounded up.
+    denominator = max(duration, target) * observed
+    value = (200 * normal * duration + denominator) // (2 * denominator)
+    # All three losses use the same denominator. Missing readings are not
+    # themselves a fault and cannot be the reason for an improvement tip.
+    losses = {
+        "duration": max(0, target - duration) * observed,
+        "high_pressure": high * duration,
+        "low_pressure": low * duration,
+    }
+    return {
+        **result, "value": value, "lower": value, "upper": value,
+        "main_loss": max(losses, key=losses.get) if value < 100 else None,
+    }
 
 
 def pressure_summary(
@@ -165,10 +180,14 @@ class SessionHistory:
             None,
         )
 
-    def apply_fallback_targets(self) -> None:
-        """Upgrade old rows and apply option changes only to unmeasured targets."""
+    def refresh_scores(self) -> None:
+        """Upgrade old scores and apply option changes only to unmeasured targets."""
         for row in list(self.rows.values()):
-            if not row.get("target_duration_seconds") or row.get("target_source") == "fallback":
+            if (
+                row["score"].get("version") != SCORE_VERSION
+                or not row.get("target_duration_seconds")
+                or row.get("target_source") == "fallback"
+            ):
                 self.save(row["id"])
 
     def save(self, session_id: str, **fields: Any) -> dict:

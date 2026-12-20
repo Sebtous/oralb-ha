@@ -2249,7 +2249,7 @@ class OralBLiveCoordinator:
         """Load both summaries and replay guards before registering Bluetooth."""
         await self._async_load_session_records()
         previous_revision = self.history.revision
-        self.history.apply_fallback_targets()
+        self.history.refresh_scores()
         if self._history_since is None or self.history.revision != previous_revision:
             self._history_since = self._history_since or dt_util.utcnow()
             await self._async_save_session_records()
@@ -3071,12 +3071,21 @@ class OralBLiveCoordinator:
             if task is not current_task:
                 task.cancel()
 
+    def _stopped_at_target(self, pending: _PendingSession) -> bool:
+        """Only a known motor stop and a brush target can bypass pause grace."""
+        return (
+            self._tracked_state_raw in STATES
+            and self._tracked_state_raw not in (0, RUNNING_STATE)
+            and pending.target_duration is not None
+            and 0 < pending.target_duration <= pending.duration
+        )
+
     def _schedule_pending_session_finalize(self) -> bool:
-        """Finalize immediately in tests or after the production pause grace."""
+        """Publish a completed routine now, allowing shorter runs to resume."""
         pending = self._pending_session
         if pending is None:
             return False
-        if self._session_pause_grace_seconds <= 0:
+        if self._session_pause_grace_seconds <= 0 or self._stopped_at_target(pending):
             return self._finalize_pending_session(pending.face_generation)
         self._cancel_session_finalize()
         self._session_finalize_task = self.hass.async_create_background_task(
@@ -3178,7 +3187,10 @@ class OralBLiveCoordinator:
                 if was_counted and previous is not None and value is not None
                 else previous if was_counted and previous is not None else value
             )
-        if not was_counted or self.data.get("last_session_average_pressure") is None:
+        if (
+            not was_counted or self.data.get("last_session_average_pressure") is None
+            or (self.mode == CONNECTION_MODE_LIVE and average_pressure is not None)
+        ):
             self.data["last_session_average_pressure"] = average_pressure
         if not was_counted:
             self.data["last_session_battery_end"] = None
@@ -3359,6 +3371,20 @@ class OralBLiveCoordinator:
         self._late_continuation_candidate = None
         if not resuming_pending and confirmed:
             self._mark_session_generation()
+            # Direct mode confirms the motor before the first FF08 sample.
+            # A completed routine has already been published, so leave it
+            # intact until the new run proves that its native timer continued.
+            recent = self._recent_finalized_session
+            if (
+                self.mode == CONNECTION_MODE_LIVE
+                and recent is not None
+                and recent.target_duration is not None
+                and 0 < recent.target_duration <= recent.duration
+                and recent.duration > SESSION_TIMER_RESET_MAX_SECONDS
+                and time.monotonic() - self._recent_finalized_at
+                <= SESSION_LATE_CONTINUATION_WINDOW_SECONDS
+            ):
+                self._late_continuation_candidate = recent
         label = "session" if confirmed else "session candidate"
         _LOGGER.debug(
             "%s: %s started", self.name, "resume candidate" if resuming_pending else label
@@ -3462,8 +3488,32 @@ class OralBLiveCoordinator:
             resumed_seconds,
         )
 
+    def _track_direct_restart(self, recent: _PendingSession, seconds: int) -> bool:
+        """Hold a retained timer until forward progress distinguishes a restart."""
+        baseline = self._session_timer_baseline
+        if (
+            baseline is not None
+            and baseline > SESSION_TIMER_RESET_MAX_SECONDS
+            and seconds > max(baseline, recent.duration)
+        ):
+            self._resume_finalized_session(recent, seconds)
+            return True
+        if seconds <= SESSION_TIMER_RESET_MAX_SECONDS:
+            if baseline is None or seconds <= baseline:
+                # The first zero can itself be stale. Retain the small timer
+                # for a short new run, but wait for progress to decide.
+                self._session_timer_baseline = self._session_max_time = seconds
+                return True
+        elif abs(seconds - recent.duration) <= SESSION_TIMER_RESET_MAX_SECONDS:
+            # Do not let a cached 2:01 poison the maximum on a reset to 0:00.
+            self._session_timer_baseline = seconds
+            return True
+        self._late_continuation_candidate = None
+        self._session_timer_baseline = None
+        return False
+
     def _end_session(self, *, last_passive_sample: float | None = None) -> bool:
-        """Hold a physical stop provisionally until its pause grace expires.
+        """Finish a completed routine or hold a shorter stop for a possible pause.
 
         Prefer the brush's advertised/notified timer. If it stays at
         zero, use elapsed wall time between the observed running and
@@ -3489,6 +3539,7 @@ class OralBLiveCoordinator:
         self._accumulate_session_pressure_time(observed_stop)
         self._capture.finish(observed_stop)
         self._session_active = False
+        self._late_continuation_candidate = None
         self._last_motor_sample_at = None
         self._gap_reset_baseline = None
         self._cancel_charger_ticker()
@@ -3497,7 +3548,6 @@ class OralBLiveCoordinator:
         if not self._session_confirmed:
             self._capture.packets.clear()
             self._session_started_monotonic = None
-            self._late_continuation_candidate = None
             _LOGGER.debug(
                 "%s: provisional session ended without brush evidence; ignored",
                 self.name,
@@ -3564,17 +3614,9 @@ class OralBLiveCoordinator:
             logical_generation=self._session_generation,
             counted=self._session_already_counted,
         )
-        if last_passive_sample is None:
-            self._open_session_display_face_capture()
-        _LOGGER.debug(
-            "%s: physical session stop pending for %ss: %ss from %s",
-            self.name,
-            self._session_pause_grace_seconds,
-            duration,
-            duration_source,
-        )
         if last_passive_sample is not None:
             return self._finalize_pending_session()
+        self._open_session_display_face_capture()
         return self._schedule_pending_session_finalize()
 
     def _track_session_time(
@@ -3589,6 +3631,8 @@ class OralBLiveCoordinator:
                 and seconds > self._pending_session.duration
             ):
                 self._pending_session.duration = seconds
+                if self._stopped_at_target(self._pending_session):
+                    self._finalize_pending_session()
             return
         if (
             self._resume_at_deadline is not None
@@ -3654,6 +3698,11 @@ class OralBLiveCoordinator:
 
             self._merge_pending_session(seconds)
             return
+        if self._session_confirmed and self._late_continuation_candidate is not None:
+            if not confirm_session or self._track_direct_restart(
+                self._late_continuation_candidate, seconds
+            ):
+                return
         if confirm_session and not self._session_confirmed:
             self._expire_late_continuation_candidate()
             previous_baseline = self._session_timer_baseline

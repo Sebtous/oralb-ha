@@ -101,9 +101,32 @@ async function testCard(browser) {
   await fit();
   await screenshot("charging");
   await feed({battery:100});
-  assert.equal(await count(".bb-pulsing"),0);
+  assert.equal(await count(".bb-pulsing,.bb-charge .bb-title"),0);
+  assert.equal(await text(".bb-charge .bb-big"),"100%");
+  assert.equal(await count('.bb-battery rect[height="90"]'),10);
+  await fit();
+  await screenshot("charged");
+  await feed({battery:99});
+  assert.equal(await text(".bb-charge .bb-title"),"Charging");
+  assert.equal(await count(".bb-title svg,.bb-pulsing"),2);
   await feed({battery:"unknown"});
   assert.match(await text(".bb-charge"),/—/);
+  for (const state of ["unavailable", "unknown", "sleeping", ["charging",{assumed_state:true}]]) {
+    await feed({toothbrush_state:state,battery:86});
+    assert.equal(await text(".bb-title"),"Unavailable");
+    assert.match(await text(".bb-wake"),/on\/off button/);
+    assert.equal(await count(".bb-unavailable .bb-big,.bb-pulsing"),0);
+    assert.equal(await count('.bb-battery rect[fill="var(--rail)"]'),10);
+    await fit();
+  }
+  await screenshot("unavailable");
+  await feed({},{lang:"nl",dark:false});
+  assert.equal(await text(".bb-title"),"Niet beschikbaar");
+  assert.match(await text(".bb-wake"),/slaapstand/);
+  await fit();
+  await screenshot("unavailable-nl");
+  await feed({toothbrush_state:"charging"},{lang:"en",dark:true});
+  assert.equal(await count(".bb-pulsing"),1);
   await feed({toothbrush_state:"selection_menu",brushing_time:99});
   assert.equal(await clock(),"2:00");
   await screenshot("ready");
@@ -137,18 +160,25 @@ async function testCard(browser) {
   await screenshot("paused");
   await feed({brushing_time:76});
   assert.equal(await count(".bb-press"),1);
+  await feed({brushing_time:120});
+  assert.equal(await count(".bb-recap,.bb-paused"),0);
+  assert.equal(await clock(),"2:00");
+  await advance(4100);
+  assert.equal(await count(".bb-recap"),0);
   await feed({brushing_time:122});
   assert.equal(await clock(),"2:02");
   assert.equal(await loc(".bb-fill i").evaluate(e=>e.style.width),"100%");
-  await feed({toothbrush_state:"charging",battery:74,brushing_time:0});
-  assert.equal(await count(".bb-paused"),1);
+  await feed({brushing_time:0});
+  await feed({toothbrush_state:"charging",battery:74});
+  assert.equal(await count(".bb-paused"),0);
+  assert.equal(await count(".bb-recap"),1);
   assert.equal(await clock(),"2:02");
-  await advance(20000);
-  assert.equal(await count(".bb-recap"),0);
-  await publish(2,{lower:88,upper:88});
-  assert.deepEqual(await page.evaluate(()=>historyCalls),[{
+  assert.equal(await text(".bb-dial strong"),"…");
+  assert.equal(await count(".bb-confetti,.bb-tip"),0);
+  await publish(2,{value:88});
+  assert.deepEqual(await page.evaluate(()=>historyCalls.at(-1)),{
     type:"call_service",domain:"oralb_live",service:"get_sessions",service_data:{device_id:"a",limit:1},return_response:true,
-  }]);
+  });
   assert.equal(await text(".bb-dial strong"),"88");
   assert.equal(await clock(),"2:02");
   assert.equal(await count(".bb-confetti"),1);
@@ -164,20 +194,49 @@ async function testCard(browser) {
   assert.equal(await count(".bb-charge"),1);
   assert.equal(await count(".bb-confetti"),0);
 
+  // The brush restarts after the recap and continues its own timer. A
+  // revised row with the original start and ID must supply the new score.
+  await advance(60000);
+  await feed({toothbrush_state:"running",brushing_time:123});
+  assert.equal(await count(".bb-recap"),0);
+  await feed({brushing_time:132});
+  assert.equal(await clock(),"2:12");
+  await feed({toothbrush_state:"session_summary"});
+  await publish(2,{value:81},132);
+  assert.equal(await clock(),"2:12");
+  assert.equal(await text(".bb-dial strong"),"81");
+
+  // A non-default target and a late timer sample. No completion on signal loss.
+  await feed({toothbrush_state:"running",routine_length:90,brushing_time:90});
+  await feed({toothbrush_state:["running",{assumed_state:true}]});
+  assert.equal(await count(".bb-unavailable"),1);
+  assert.equal(await count(".bb-recap"),0);
+  await feed({toothbrush_state:"running",brushing_time:89});
+  await feed({toothbrush_state:"session_summary"});
+  assert.equal(await count(".bb-paused"),1);
+  await feed({brushing_time:90});
+  assert.equal(await count(".bb-recap"),1);
+  await publish(3,{value:65,main_loss:"high_pressure"},90,{pressure:{high_seconds:31.5}});
+  assert.equal(await count(".bb-tip svg"),1);
+  assert.match(await text(".bb-tip"),/Ease off.*31.5 s/);
+  await fit();
+  await screenshot("tip");
+  await feed({routine_length:120});
+
   // A stalled timer, a stale row or an unrelated history revision cannot finish a run.
-  await feed({toothbrush_state:"running",brushing_time:45});
+  await feed({toothbrush_state:"running",brushing_time:45,routine_length:60});
   await feed({toothbrush_state:"session_summary",history_revision:4});
   await advance(21100);
   assert.equal(await count(".bb-paused"),1);
-  await feed({toothbrush_state:"running",brushing_time:46});
+  await feed({toothbrush_state:"running",brushing_time:48});
   assert.equal(await count(".bb-paused"),0);
   await feed({toothbrush_state:"idle"});
-  await publish(5,{lower:80,upper:80},46);
-  assert.equal(await count(".bb-confetti"),0);
+  await publish(5,{value:80,main_loss:"duration"},48,{target_duration_seconds:60});
+  assert.equal(await count(".bb-confetti,.bb-tip"),0);
   assert.equal(await text(".bb-dial strong"),"80");
   await advance(30000);
   assert.equal(await count(".bb-ready"),1);
-  await feed({toothbrush_state:"selection_menu",brushing_time:0});
+  await feed({toothbrush_state:"selection_menu",brushing_time:0,routine_length:120});
   await feed({brushing_time:2});
   assert.equal(await clock(),"0:02");
   await feed({toothbrush_state:"idle"});
@@ -228,7 +287,7 @@ async function testCard(browser) {
     await page.setViewportSize({width,height:width});
     for (const dark of [true,false]) {
       await feed({},{lang:"nl-NL",dark});
-      assert.equal(await text(".bb-press"),"POETSDRUK");
+      assert.equal(await text(".bb-press"),"DRUK");
       assert.equal(await text(".bb-center .bb-title"),"Rechtsonder");
       await fit();
       await screenshot("nl-"+width+"-"+dark);
@@ -240,23 +299,54 @@ async function testCard(browser) {
   }
   await page.setViewportSize({width:480,height:480});
   const scoreTests = [
-    [{lower:94,upper:100},"94–100","Scorebereik"],
+    [{value:79,main_loss:"low_pressure"},"79",""],
     [{lower:82,upper:82,provisional:true},"82","Voorlopig"],
     [{lower:null,upper:null,reason:"incomplete_pressure"},"—","Onvoldoende livegegevens"],
     [{lower:null,upper:null,reason:"no_three_state_pressure"},"—","Geen livegegevens","advertisement"],
-    [{lower:0,upper:0},"0",""],
+    [{value:0,main_loss:"high_pressure",provisional:true},"0","Voorlopig"],
   ];
   for (const [i,[score,value,note,source]] of scoreTests.entries()) {
     await feed({toothbrush_state:"running",brushing_time:121});
     await feed({toothbrush_state:"charging"});
-    await publish(10+i,score,121,{pressure:{source:source || "direct_brush"}});
+    const pressure = {source:source || "direct_brush"};
+    if (i===0) Object.assign(pressure,{low_seconds:25.5,high_seconds:0,normal_seconds:95.5});
+    if (i===4) Object.assign(pressure,{low_seconds:0,high_seconds:121,normal_seconds:0});
+    await publish(10+i,score,121,{pressure});
     assert.equal(await count(".bb-confetti"),0);
     assert.equal(await text(".bb-dial strong"),value);
     assert.match(await text(".bb-recap"),/Poetsbeurt voltooid/);
     if(note) assert.equal(await text(".bb-reason"),note);
     await fit();
-    if (i===0) await screenshot("nl-range");
+    if (i===0) {
+      assert.match(await text(".bb-tip"),/iets harder.*25,5 s/);
+      await screenshot("nl-tip");
+    } else if (i===4) {
+      assert.match(await text(".bb-tip"),/minder hard.*121 s/);
+      await page.setViewportSize({width:320,height:320});
+      await fit();
+      await screenshot("nl-tip-small");
+      await page.setViewportSize({width:480,height:480});
+    } else assert.equal(await count(".bb-tip"),0);
   }
+  await feed({toothbrush_state:"running",brushing_time:80});
+  await feed({toothbrush_state:"idle"});
+  await publish(15,{value:67,main_loss:"duration"},80,{target_duration_seconds:120});
+  assert.match(await text(".bb-tip"),/40 s langer/);
+  assert.equal(await count(".bb-tip"),1);
+  await fit();
+  // A corrected saved summary may change which factor cost the most points.
+  await page.evaluate(()=>{
+    Object.assign(latest[0], {
+      score:{value:23,main_loss:"low_pressure",provisional:true},
+      pressure:{source:"retained_session",low_seconds:52,high_seconds:0,normal_seconds:28},
+    });
+    feed({history_revision:16});
+  });
+  assert.equal(await text(".bb-dial strong"),"23");
+  assert.match(await text(".bb-tip"),/iets harder.*52 s/);
+  assert.equal(await count(".bb-tip"),1);
+  await config({confetti_threshold:22});
+  assert.equal(await count(".bb-tip,.bb-confetti"),0);
   await config({confetti_threshold:79});
   await feed({toothbrush_state:"running",brushing_time:15});
   await feed({toothbrush_state:"idle"});

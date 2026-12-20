@@ -274,8 +274,11 @@ connection is started for restoration.
 [Issue #63](https://github.com/thomasgregg/oralb-ha/issues/63)
 
 The integration reconstructs completed sessions from the live or passive
-stream. A 20-second pause window lets a continuing brush timer keep one
-logical session. A confirmed timer reset starts a separate session. If the
+stream. The timer keeps counting past the target as long as the motor runs.
+A confirmed stop at or beyond the brush's target publishes the session
+immediately. A restart can count as a new session. For an earlier stop or
+an unknown brush target, a 20-second pause window lets a continuing brush
+timer keep one logical session. A confirmed timer reset starts a separate session. If the
 motor resumes just before the deadline, history can wait for the remaining
 timer replies from up to three early reads. Live updates continue throughout.
 In direct mode and with passive advertisements, the first stop can appear
@@ -418,7 +421,8 @@ The **Last session** attributes can include:
 - battery percentage at the end of the session.
 
 During brushing, Oral-B Live tracks mode and pressure locally. **Last session**
-normally updates after the 20-second pause window. In charger/app-compatible
+updates immediately on a confirmed stop at or beyond the brush's target.
+Other stops normally allow 20 seconds to resume. In charger/app-compatible
 mode, a matching saved record (`FF29`) can refine the mode, duration, pressure
 totals, event counts and ending battery without creating a second session. The
 captured display face remains attached to that session because `FF29` does not
@@ -573,8 +577,10 @@ Recorder import.
 Keep **Home Assistant direct** for live pressure. The integration processes
 each direct sample, publishes changes of pressure category promptly and limits
 updates to the raw pressure and drive fields to roughly once per second while
-the category is stable. Missing data can produce a range or an unavailable
-score. A score calculated from a protocol 9 saved summary is **provisional**.
+the category is stable. The score uses the normal-pressure proportion of
+measured time when at least 95% of the session is covered. Below that,
+the live score is unavailable. A score calculated from a protocol 9 saved
+summary is **provisional**.
 Direct mode uses the live measurements and skips saved-record recovery.
 
 **Configure → History fallback target (seconds)** defaults to 120 per brush.
@@ -871,7 +877,8 @@ to leave the brush connection with the charger/app.
 
 ### Session details update later
 
-Allow the pause window to finish before checking **Last session**. Direct
+For short sessions or an unknown brush target, allow the pause window
+to finish before checking **Last session**. Direct
 mode and protocol 6 use the local summary. In charger/app-compatible mode
 on supported protocols, the brush's saved record can refine that summary
 later. Recovery may wait for a usable brush clock. Fresh battery readings

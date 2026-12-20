@@ -32,7 +32,7 @@ async function testCard(browser) {
       id:String(i), start:"2026-12-19T07:0" + (5-i) + ":00Z",
       duration_seconds:120, target_duration_seconds:120, source:"direct_brush",
       pressure:{normal_seconds:100, high_seconds:4, low_seconds:15, unknown_seconds:1},
-      score:{lower:n, upper:i === 3 ? 77 : n, provisional:i === 1, reason:i===4?"unknown_target":null},
+      score:{value:n, provisional:i === 1, reason:i===4?"unknown_target":null},
       analysis:i ? {status:"unavailable",reason:"capture_disabled"} : {
         status:"ok", regions:{upper_left:0,upper_front:10,upper_right:20,lower_left:21,lower_front:19,lower_right:15},
         unknown_seconds:25, out_of_mouth_seconds:10,
@@ -67,7 +67,7 @@ async function testCard(browser) {
   }]);
   assert.equal(await page.locator("header b").count(),0);
   assert.match(await button.first().innerText(),/08:05/);
-  assert.deepEqual(await score.allTextContents(), ["100","50Provisional","0","76–77","—"]);
+  assert.deepEqual(await score.allTextContents(), ["100","50Provisional","0","76","—"]);
   assert.deepEqual(await score.evaluateAll(nodes => nodes.map(n => n.style.getPropertyValue("--h"))),
     ["145","40","0","94.6",""]);
   assert.equal(await page.locator(".bh-mid path").count(),28);
@@ -90,9 +90,9 @@ async function testCard(browser) {
   await button.nth(1).click();
   assert.match(await page.locator(".bh-body:visible").innerText(), /Provisional/);
   assert.equal(await page.locator(".bh-mid").count(),0);
-  await page.evaluate(() => {rows[1].score.lower = 49; setHass(2);});
+  await page.evaluate(() => {rows[1].score.value = 49; setHass(2);});
   assert.equal(await button.nth(1).getAttribute("aria-expanded"),"true");
-  assert.match(await score.nth(1).textContent(),/49–50/);
+  assert.equal(await score.nth(1).textContent(),"49Provisional");
   await button.nth(1).press("Enter");
   assert.equal(await page.locator(".bh-body:visible").count(),0);
   await button.nth(4).click();
@@ -119,7 +119,7 @@ async function testCard(browser) {
   assert.equal(await button.nth(2).getAttribute("aria-expanded"),"false");
   await button.nth(1).click();
   assert.match(await page.locator(".bh-warning-note").innerText(),/saved summary/);
-  assert.match(await score.nth(1).textContent(),/49–50/);
+  assert.equal(await score.nth(1).textContent(),"49Provisional");
   await button.nth(2).click();
   const detail = await page.locator(".bh-body:visible").innerText();
   assert.match(detail,/2:00 target \(fallback\)/);
@@ -150,7 +150,7 @@ async function testCard(browser) {
     rows[2].pressure.source = "mixed";
     rows[2].score = {lower:null,upper:null,reason:"sparse_pressure"};
     rows[3].pressure = {source:"direct_brush",normal_seconds:114,low_seconds:0,high_seconds:0,unknown_seconds:6};
-    rows[3].score = {lower:95,upper:100,reason:null};
+    rows[3].score = {version:2,value:100,reason:null};
     rows[4].score = {lower:null,upper:null,reason:"no_three_state_pressure"};
     setHass(5);
   });
@@ -159,7 +159,8 @@ async function testCard(browser) {
   ]);
   assert.match(await button.first().getAttribute("aria-label"),/Insufficient live data.*7\.3%/);
   assert.equal(await button.first().getAttribute("aria-expanded"),"false");
-  assert.equal(await score.nth(3).textContent(),"95–100");
+  assert.equal(await score.nth(3).textContent(),"100");
+  assert.match(await button.nth(3).getAttribute("aria-label"),/Score 100 out of 100/);
   await button.first().click();
   assert.match(await page.locator(".bh-warning-note").innerText(),/7\.3%.*at least 95%/);
   await checkWarningLayout(page,5,"partial");

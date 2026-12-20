@@ -10,7 +10,9 @@ separate live pressure, motion availability and the app investigation.
    **Home Assistant direct**. Leave raw capture off. Keep the phone app
    disconnected. No Android device is needed for these steps.
 2. Check that the empty card reports no completed sessions. Complete an
-   ordinary session and allow about 20 seconds for possible resumption.
+   session by brushing past the target. Check that the timer continues until
+   the motor stops, then look for the result immediately. For an early stop
+   or an unknown target, allow about 20 seconds for possible resumption.
    Compare its duration, target, pressure and start with **Last session**
    and the handle timer. Reopening the dashboard should show the same row.
    If a score is missing, expand the session to see why.

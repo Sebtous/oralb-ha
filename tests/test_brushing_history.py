@@ -21,11 +21,15 @@ const = fixtures.const
 
 
 @pytest.mark.parametrize("duration,target,normal,low,high,expected", [
-    (120, 120, 105, 10, 5, (88, 88)),
-    (120, 120, 0, 120, 0, (0, 0)),
-    (60, 120, 60, 0, 0, (50, 50)),
-    (240, 120, 240, 0, 0, (100, 100)),
-    (120, 120, 114, 0, 0, (95, 100)),
+    (120, 120, 105, 10, 5, (88, "low_pressure")),
+    (120, 120, 0, 120, 0, (0, "low_pressure")),
+    (60, 120, 60, 0, 0, (50, "duration")),
+    (240, 120, 240, 0, 0, (100, None)),
+    (120, 120, 114, 0, 0, (100, None)),
+    (120, 120, 90, 8, 16, (79, "high_pressure")),
+    (100, 120, 75.5, 19.5, 0, (66, "low_pressure")),
+    (100, 120, 76.5, 18.5, 0, (67, "duration")),
+    (120, 120, 113.999, 0, 0, (None, None)),
     (120, 120, 113, 0, 0, (None, None)),
     (120, 120, 120, 1, 0, (None, None)),
     (120, None, 120, 0, 0, (None, None)),
@@ -34,7 +38,157 @@ def test_score_boundaries(duration, target, normal, low, high, expected):
     result = score(duration, target, pressure_summary(
         duration, "direct_brush", normal=normal, low=low, high=high
     ))
-    assert (result["lower"], result["upper"]) == expected
+    assert (result["value"], result["main_loss"]) == expected
+    assert result["lower"] == result["upper"] == result["value"]
+
+
+def test_upgrade_old_score_on_startup_preserves_measurements_and_session_id():
+    async def exercise():
+        async with fixtures._brush() as h:
+            c = h.c
+            start = h.clock.utcnow().isoformat()
+            pressure = pressure_summary(120, "direct_brush", normal=90, high=16, low=8)
+            row = dict(
+                id="kept", start=start, duration_seconds=120, pressure=pressure,
+                target_duration_seconds=120, target_source="FF26", analysis={},
+                score={"version": 1, "lower": 75, "upper": 80}, revision=1,
+            )
+            await c._store.async_save({
+                "history_since": start,
+                "history": {"schema_version": 1, "revision": 1, "sessions": [row]},
+            })
+            await c.async_initialize_history()
+            saved = (await c._store.async_load())["history"]
+            upgraded, = saved["sessions"]
+            assert upgraded["id"] == "kept" and upgraded["pressure"] == pressure
+            assert upgraded["score"]["value"] == 79
+            assert upgraded["score"]["main_loss"] == "high_pressure"
+            assert saved["revision"] == 2
+            await c.async_initialize_history()
+            assert c.history.revision == 2
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("target,seconds,late,immediate", [
+    (120, 120, None, True), (90, 123, None, True), (120, 119, 120, True),
+    (150, 122, None, False), (None, 122, None, False),
+])
+def test_direct_target_requires_motor_stop(target, seconds, late, immediate):
+    async def exercise():
+        async with fixtures._brush() as h:
+            c = h.c
+            await c.async_initialize_history()
+            c.mode = const.CONNECTION_MODE_LIVE
+            c.data["target_duration"] = target
+
+            def notify(uuid, data):
+                c._on_notify(SimpleNamespace(uuid=uuid), bytearray(data))
+
+            notify(const.CHAR_STATE, [3, 0])
+            if target and target < seconds:
+                notify(const.CHAR_BRUSH_TIME, divmod(target, 60))
+                await h._advance(21)
+                assert c._session_active and not c.history.rows
+            notify(const.CHAR_BRUSH_TIME, divmod(seconds, 60))
+            c._async_unavailable(None)  # Advertisements can cease during a direct connection.
+            assert c._session_active and not c.history.rows
+            notify(const.CHAR_STATE, [9, 0])
+            if late:
+                assert not c.history.rows
+                notify(const.CHAR_BRUSH_TIME, divmod(late, 60))
+            assert bool(c.history.rows) == immediate
+            assert c.data["sessions_today"] == (1 if immediate else None)
+            await h._advance(21)
+            row, = c.history.query(1)["sessions"]
+            assert row["duration_seconds"] == (late or seconds)
+            assert c.data["sessions_today"] == 1
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("delay", [1, 90, 119])
+def test_direct_top_up_revises_the_published_session(delay):
+    from tests.test_session_boundaries import _notify, _send
+
+    async def exercise():
+        async with fixtures._brush() as h:
+            c = h.c
+            await c.async_initialize_history()
+            c.mode = const.CONNECTION_MODE_LIVE
+            c.data.update(live=True, target_duration=120)
+
+            def pressure(seconds, state, force):
+                start = h.clock.now
+                for i in range(seconds * 10):
+                    h.clock.now = start + i / 10
+                    _notify(c, const.CHAR_PRESSURE, state, 0, 0, force, 0)
+                h.clock.now = start + seconds
+
+            _send(h, True, 3, 0)
+            pressure(121, 1, 100)
+            _send(h, True, 9, 121)
+            first, = c.history.query(1)["sessions"]
+            assert first["duration_seconds"] == 121
+            assert first["score"]["value"] == 100
+            await h._advance(delay)
+            _send(h, True, 3, 121)
+            _send(h, True, 3, 121)
+            assert c._capture.id != first["id"]
+            pressure(2, 0, 200)
+            _send(h, True, 3, 123)
+            assert c._capture.id == first["id"]
+            assert c.history.query(1)["sessions"] == [first]
+            pressure(8, 0, 200)
+            _send(h, True, 2, 131)
+            final, = c.history.query(10)["sessions"]
+            assert final["id"] == first["id"] and final["start"] == first["start"]
+            assert final["revision"] > first["revision"]
+            assert final["pauses"] == 1 and final["duration_seconds"] == 131
+            assert final["pressure"]["normal_seconds"] == 121
+            assert final["pressure"]["low_seconds"] == 10
+            assert final["pressure"]["unknown_seconds"] == 0
+            assert final["score"]["value"] == 92
+            assert c.data["last_session_duration"] == 131
+            assert c.data["last_session_average_pressure"] == final["average_pressure_millinewtons"] == 108
+            assert c.data["sessions_today"] == 1
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("delay,samples,merged", [
+    (5, [0, 1, 9], False),
+    (5, [121, 121, 0, 1, 9], False),
+    (5, [121, 1, 3, 9], False),
+    (45, [0, 122, 123, 130], True),
+    (45, [122, 123, 130], True),
+    (121, [121, 122, 130], False),
+])
+def test_direct_restart_uses_timer_evidence_and_respects_window(delay, samples, merged):
+    from tests.test_session_boundaries import _send
+
+    async def exercise():
+        async with fixtures._brush() as h:
+            c = h.c
+            await c.async_initialize_history()
+            c.mode = const.CONNECTION_MODE_LIVE
+            c.data.update(live=True, target_duration=120)
+            _send(h, True, 3, 0)
+            await h._advance(121)
+            _send(h, True, 9, 121)
+            first, = c.history.query(1)["sessions"]
+            await h._advance(delay)
+            for sample in samples[:-1]:
+                _send(h, True, 3, sample)
+                await h._advance(1)
+            _send(h, True, 9, samples[-1])
+            await h._advance(21)
+            rows = c.history.query(10)["sessions"]
+            assert len(rows) == c.data["sessions_today"] == (1 if merged else 2)
+            assert rows[0]["duration_seconds"] == samples[-1]
+            assert rows[0]["pauses"] == int(merged)
+            if merged:
+                assert rows[0]["id"] == first["id"]
+            else:
+                assert rows[1] == first
+    asyncio.run(exercise())
 
 
 def test_missing_targets_upgrade_existing_sessions_and_preserve_brush_targets():
@@ -69,11 +223,11 @@ def test_missing_targets_upgrade_existing_sessions_and_preserve_brush_targets():
             by_id = c.history.rows
             assert by_id["measured"] == rows[2]
             assert by_id["direct"]["target_duration_seconds"] == 120
-            assert by_id["direct"]["score"]["lower"] == 75
+            assert by_id["direct"]["score"]["value"] == 75
             assert by_id["broadcast"]["target_source"] == "fallback"
             assert by_id["broadcast"]["pressure"] == broadcast
             assert by_id["broadcast"]["score"]["reason"] == "no_three_state_pressure"
-            assert by_id["broadcast"]["score"]["lower"] is None
+            assert by_id["broadcast"]["score"]["value"] is None
             saved = await c._store.async_load()
             assert saved["session_records"] == [[123, 34, 0]]
             assert saved["history"] == c.history.snapshot()
@@ -86,9 +240,9 @@ def test_missing_targets_upgrade_existing_sessions_and_preserve_brush_targets():
             await other.async_initialize_history()
             assert other.history.rows["measured"] == rows[2]
             assert other.history.rows["broadcast"]["target_duration_seconds"] == 150
-            assert other.history.rows["direct"]["score"]["lower"] == 60
+            assert other.history.rows["direct"]["score"]["value"] == 60
             assert other.history.revision == 7
-            other.history.apply_fallback_targets()
+            other.history.refresh_scores()
             assert other.history.revision == 7
     asyncio.run(exercise())
 
@@ -101,10 +255,10 @@ def test_missing_target_replaced_by_measured_target_on_same_session():
         target_duration_seconds=None, target_source=None, analysis={},
     )
     assert row["target_source"] == "fallback"
-    assert row["score"]["lower"] == 60
+    assert row["score"]["value"] == 60
     measured = history.save("one", target_duration_seconds=120, target_source="FF29")
     assert measured["target_source"] == "FF29"
-    assert measured["score"]["lower"] == 75
+    assert measured["score"]["value"] == 75
     assert history.save("one", target_duration_seconds=None, target_source=None) == measured
     assert len(history.rows) == 1
 
@@ -171,7 +325,7 @@ def test_reload_then_older_retained_correction_updates_only_that_row():
             assert rows[1]["duration_seconds"] == 140
             assert rows[1]["display_face"] == before[1]["display_face"]
             assert rows[1]["score"]["provisional"] is True
-            assert rows[1]["score"]["lower"] == 92
+            assert rows[1]["score"]["value"] == 92
             assert "_key" not in rows[1]
             revision = h.c.history.revision
             assert await h.c._async_apply_session_record(record, rtc) == "duplicate"
@@ -265,7 +419,7 @@ def test_direct_full_rate_capture_and_coalesced_publication():
             row, = c.history.query(10)["sessions"]
             assert row["target_source"] == "FF26"
             assert row["target_duration_seconds"] == 10
-            assert row["score"]["lower"] == 90
+            assert row["score"]["value"] == 90
             assert row["score"]["provisional"] is False
             assert row["pressure"]["low_seconds"] == 1
             assert row["capture_quality"]["motion"]["unique_samples"] == 251
@@ -361,7 +515,7 @@ def test_real_ha_storage_service_and_revision_when_brush_asleep(tmp_path):
                 blocking=True, return_response=True,
             )
         assert result["revision_entity_id"] == revision.entity_id
-        assert result["sessions"][0]["score"]["lower"] == 50
+        assert result["sessions"][0]["score"]["value"] == 50
         await hass.async_block_till_done()
 
     asyncio.run(exercise())
@@ -443,7 +597,7 @@ def test_fragment_pressure_gaps_reconnect_clock_and_buffer_limit():
     summary = passive.pressure(1, None)
     assert summary["high_seconds"] == .5
     assert summary["low_seconds"] is None and summary["normal_seconds"] is None
-    assert score(1,1,summary)["lower"] is None
+    assert score(1,1,summary)["value"] is None
 
 
 @pytest.mark.parametrize("restart_at, expected_count", [(18, 1), (21, 2)])
