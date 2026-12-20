@@ -17,7 +17,7 @@ sessions from Home Assistant, including when the toothbrush is asleep.
    it for the first time, restart HA after copying. There is no build step.
 3. Enable **Advanced mode** in your HA user profile if the resource controls
    are hidden. Under **Settings → Dashboards → ⋮ → Resources**, add
-   `/local/brushing-history-card.js?v=3` as a **JavaScript module**. Refresh
+   `/local/brushing-history-card.js?v=4` as a **JavaScript module**. Refresh
    the dashboard. For a YAML-managed dashboard, register the same URL with
    `type: module` in your Lovelace resources.
 4. Edit your dashboard, add **Brushing History**, and select the toothbrush.
@@ -47,9 +47,13 @@ card refreshes on reconnect and when the brush's history revision changes.
 
 * **⚠ No live data** marks sessions with only Bluetooth broadcasts or a
   saved brush summary. Expand the row for details, including any recorded
-  connection problem. A saved summary can still supply a score. If HA
-  captured live readings directly or through the charger, the warning
-  stays off even when a later saved summary updates the session.
+  connection problem. A saved summary can still supply a score.
+* **⚠ Insufficient live data** means HA captured some live readings but
+  lacked enough usable pressure data to score the session. Direct pressure
+  measurements must cover at least 95% of active time. Expand the row to
+  see the coverage when available. Motion samples alone cannot establish
+  pressure coverage. A later saved summary that supplies a score clears
+  this warning.
 * **Target** uses the brush's pacer schedule or its saved session target.
   When neither supplied a positive value, the card shows **2:00 target
   (fallback)** by default. Change **History fallback target (seconds)** under

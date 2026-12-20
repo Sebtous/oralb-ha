@@ -25,9 +25,9 @@ const STYLE = `
   .history .bh-when {display:flex;column-gap:8px;align-items:baseline;flex-wrap:wrap}
   .history .bh-when small {font-size:12px;color:var(--soft);font-weight:400}
   .history .bh-warning {color:var(--warning);display:inline-flex;align-items:center;gap:4px;
-    font-size:11px;font-weight:600;line-height:1.25;overflow-wrap:normal}
+    font-size:11px;font-weight:600;line-height:1.25;overflow-wrap:normal;text-wrap:balance}
   .history .bh-warning svg {flex:none}
-  .history .bh-warning-note {color:var(--warning);font-size:12px;line-height:1.45;margin-top:8px}
+  .history .bh-warning-note {color:var(--warning);font-size:12px;line-height:1.45;margin-top:8px;text-wrap:pretty}
   .history .bh-key>span:nth-child(4),.history .bh-score {justify-self:end;text-align:center;width:76px}
   .history .bh-key>span:nth-child(4) {font-weight:600;color:var(--ink)}
   .history .bh-colour {
@@ -115,12 +115,27 @@ function liveWarning(row) {
   const observed = row.live_pressure ?? row.pressure;
   const source = observed.source ?? row.source;
   const quality = row.capture_quality;
-  if (quality?.motion?.unique_samples > 0 || quality?.pressure?.unique_samples > 0) return "";
-  if (source !== "advertisement" && source !== "retained_session" && !observed.direct_issue) return "";
-  const detail = DIRECT_ISSUES[observed.direct_issue] ||
-    (row.source === "retained_session" ? "The brush supplied a saved summary." :
-      source === "advertisement" ? "HA received only Bluetooth broadcasts." : "");
-  return ("Live connection data was unavailable for this session. " + detail).trim();
+  const captured = quality?.motion?.unique_samples > 0 || quality?.pressure?.unique_samples > 0;
+  if (!captured && (source === "advertisement" || source === "retained_session" || observed.direct_issue)) {
+    const detail = DIRECT_ISSUES[observed.direct_issue] ||
+      (row.source === "retained_session" ? "The brush supplied a saved summary." :
+        source === "advertisement" ? "HA received only Bluetooth broadcasts." : "");
+    return {label:"No live data", detail:("Live connection data was unavailable for this session. " + detail).trim()};
+  }
+
+  // Use the integration's scoring decision. Motion alone doesn't establish pressure coverage.
+  const reason = row.score?.reason;
+  if (!["incomplete_pressure", "sparse_pressure", "no_three_state_pressure"].includes(reason)) return null;
+  let detail = "HA received live data, but too few usable pressure readings for a reliable score.";
+  const missing = row.pressure.unknown_seconds;
+  const duration = row.duration_seconds;
+  if (reason === "incomplete_pressure" && Number.isFinite(missing) && duration > 0 &&
+      missing > duration * .05 && missing <= duration) {
+    const coverage = Number((100 * (duration - missing) / duration).toFixed(1));
+    const measured = coverage === 95 ? "just under 95%" : coverage + "%";
+    detail = `Pressure coverage was ${measured}. Scoring requires at least 95%.`;
+  }
+  return {label:"Insufficient live data", detail};
 }
 
 const REASONS = {
@@ -224,7 +239,7 @@ function details(row, score, warning) {
     ? "No score. Bluetooth broadcasts can’t distinguish low from normal pressure."
     : score.note;
   return `<div><h3>Pressure</h3><div class="bh-sub">${escapeText(context.filter(Boolean).join(" · "))}</div>
-    ${warning ? `<div class="bh-warning-note">${escapeText(warning)}</div>` : ""}
+    ${warning ? `<div class="bh-warning-note">${escapeText(warning.detail)}</div>` : ""}
     <div class="bh-bar" aria-hidden="true">${segments}</div>${lines}
     <div class="bh-score-note">${note}</div>
     </div><div>${regionView(row)}</div>`;
@@ -354,12 +369,12 @@ class BrushingHistoryCard extends HTMLElement {
           const open = this._selected === row.id;
           const warning = liveWarning(row);
           const aria = `${when} ${time}, duration ${active}, high pressure ${high}, ${value.label}` +
-            (warning ? ". " + warning : "");
+            (warning ? `. ${warning.label}. ${warning.detail}` : "");
           return `<div class="bh-entry">
             <button type="button" class="bh-cols" data-id="${escapeText(row.id)}" aria-label="${escapeText(aria)}"
                 aria-expanded="${open}" aria-controls="detail-${index}">
               <span class="bh-when">${escapeText(when)}<small>${escapeText(time)}</small>
-                ${warning ? `<span class="bh-warning" title="${escapeText(warning)}">${WARNING_ICON}No live data</span>` : ""}
+                ${warning ? `<span class="bh-warning" title="${escapeText(warning.detail)}">${WARNING_ICON}${warning.label}</span>` : ""}
               </span>
               <span>${active}</span><span>${high}</span>${value.markup}<span class="bh-arrow" aria-hidden="true"></span>
             </button>

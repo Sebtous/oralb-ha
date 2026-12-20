@@ -3,6 +3,21 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const { chromium } = require("playwright");
 
+async function checkWarningLayout(page, revision, name) {
+  for (const width of [320,390,720]) {
+    await page.setViewportSize({width,height:820});
+    for (const dark of [false,true]) {
+      await page.evaluate(([rev,d]) => setHass(rev,d),[revision,dark]);
+      assert.equal(await page.locator(".bh").evaluate(n => n.scrollWidth > n.clientWidth),false);
+      assert.ok(await page.locator(".bh-warning").evaluateAll(nodes =>
+        nodes.every(n => n.scrollWidth <= n.clientWidth + 1 &&
+          n.getBoundingClientRect().right <= n.parentElement.getBoundingClientRect().right + 1)));
+      if (process.env.CARD_SCREENSHOTS)
+        await page.screenshot({path:path.join(process.env.CARD_SCREENSHOTS,name+"-"+width+"-"+dark+".png"),fullPage:true});
+    }
+  }
+}
+
 async function testCard(browser) {
   const page = await browser.newPage({offline:true, viewport:{width:720, height:760}});
   const failures = [];
@@ -112,26 +127,52 @@ async function testCard(browser) {
   assert.match(detail,/no Bluetooth adapter or proxy/);
   assert.match(detail,/135\.5 s/);
   assert.equal(await score.nth(2).textContent(),"—");
-  for (const width of [320,390,720]) {
-    await page.setViewportSize({width,height:820});
-    for (const dark of [false,true]) {
-      await page.evaluate(d => setHass(3,d),dark);
-      assert.equal(await page.locator(".bh").evaluate(n => n.scrollWidth > n.clientWidth),false);
-      assert.ok(await page.locator(".bh-warning").evaluateAll(nodes =>
-        nodes.every(n => n.getBoundingClientRect().right <= n.parentElement.getBoundingClientRect().right + 1)));
-      if (process.env.CARD_SCREENSHOTS)
-        await page.screenshot({path:path.join(process.env.CARD_SCREENSHOTS,"warning-"+width+"-"+dark+".png"), fullPage:true});
-    }
-  }
+  await checkWarningLayout(page,3,"warning");
   await page.evaluate(() => {
     rows[1].live_pressure = {source:"advertisement",direct_issue:"connection_failed"};
-    rows[2].pressure = {source:"mixed",high_seconds:5,normal_seconds:125,low_seconds:20,unknown_seconds:0};
+    rows[2].pressure = {source:"direct_brush",high_seconds:5,normal_seconds:125,low_seconds:20,unknown_seconds:0};
+    rows[2].score = {lower:83,upper:83,reason:null};
     setHass(4);
   });
   assert.equal(await page.locator(".bh-warning").count(),1);
   assert.equal(await page.locator(".bh-warning-note").count(),0);
   await button.nth(1).click();
   assert.match(await page.locator(".bh-warning-note").innerText(),/connection attempt failed/);
+  await page.evaluate(() => {
+    // This session ended on a broadcast after direct pressure and motion samples.
+    Object.assign(rows[0], {
+      source:"advertisement", live_pressure:undefined, duration_seconds:122, pauses:1,
+      pressure:{source:"direct_brush", normal_seconds:0, low_seconds:8.9, high_seconds:0, unknown_seconds:113.1},
+      capture_quality:{motion:{unique_samples:180},pressure:{unique_samples:220}},
+      score:{lower:null,upper:null,reason:"incomplete_pressure"},
+      analysis:{status:"unavailable",reason:"no_validated_processor"},
+    });
+    rows[2].pressure.source = "mixed";
+    rows[2].score = {lower:null,upper:null,reason:"sparse_pressure"};
+    rows[3].pressure = {source:"direct_brush",normal_seconds:114,low_seconds:0,high_seconds:0,unknown_seconds:6};
+    rows[3].score = {lower:95,upper:100,reason:null};
+    rows[4].score = {lower:null,upper:null,reason:"no_three_state_pressure"};
+    setHass(5);
+  });
+  assert.deepEqual(await page.locator(".bh-warning").allInnerTexts(), [
+    "Insufficient live data","No live data","Insufficient live data","Insufficient live data",
+  ]);
+  assert.match(await button.first().getAttribute("aria-label"),/Insufficient live data.*7\.3%/);
+  assert.equal(await button.first().getAttribute("aria-expanded"),"false");
+  assert.equal(await score.nth(3).textContent(),"95–100");
+  await button.first().click();
+  assert.match(await page.locator(".bh-warning-note").innerText(),/7\.3%.*at least 95%/);
+  await checkWarningLayout(page,5,"partial");
+  await page.evaluate(() => {
+    rows[0].live_pressure = rows[0].pressure;
+    rows[0].source = "retained_session";
+    rows[0].pressure = {source:"retained_session",normal_seconds:102,low_seconds:20,high_seconds:0,unknown_seconds:0};
+    rows[0].score = {lower:84,upper:84,provisional:true,reason:null};
+    setHass(6);
+  });
+  assert.equal(await button.first().locator(".bh-warning").count(),0);
+  assert.equal(await page.locator(".bh-warning-note").count(),0);
+  assert.equal(await score.first().textContent(),"84Provisional");
   await page.locator("select").selectOption("3");
   assert.equal(await button.count(),3);
   assert.equal(await page.evaluate(()=>requests.at(-1).service_data.limit),3);
@@ -141,7 +182,7 @@ async function testCard(browser) {
   await page.getByText("Retry").click();
   assert.match(await page.locator(".bh-message").innerText(),/No completed sessions/);
   await page.evaluate(()=>{card.remove();ha.connection.dispatchEvent(new Event("ready"));});
-  assert.equal(await page.evaluate(()=>requests.length),7);
+  assert.equal(await page.evaluate(()=>requests.length),9);
   assert.deepEqual(failures,[]);
 }
 
