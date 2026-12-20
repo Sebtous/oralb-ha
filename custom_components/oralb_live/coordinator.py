@@ -272,6 +272,7 @@ class OralBLiveCoordinator:
             "second_controller_version": None,
             "media_content_version": None,
             "rssi": None,
+            "rssi_read_at": None,
             "live": False,
             "connection_mode": mode,
             "data_source": DATA_SOURCE_ADVERTISEMENT,
@@ -317,6 +318,7 @@ class OralBLiveCoordinator:
         self._expired_menu_sample: float | None = None
         self._direct_menu_seconds: int | None = None
         self._advertisement_available = False
+        self._rssi_sample: float | None = None
         self._direct_available = False
         self._client: BleakClientWithServiceCache | None = None
         self._direct_state_seen = False
@@ -565,15 +567,25 @@ class OralBLiveCoordinator:
         if not payload or len(payload) < 11:
             return
         self._advertisement_available = True
-        self.data["rssi"] = service_info.rssi
+        # HA replays cached advertisements on registration. Use the scanner's
+        # monotonic timestamp, and keep the RSSI and its sample time together.
+        sample = getattr(service_info, "time", None)
+        now = time.monotonic()
+        if isinstance(sample, (int, float)) and 0 < sample <= now:
+            if self._rssi_sample is None or sample > self._rssi_sample:
+                self._rssi_sample = sample
+                self.data["rssi"] = service_info.rssi
+                self.data["rssi_read_at"] = dt_util.utcnow() - timedelta(seconds=now - sample)
+        elif self._rssi_sample is None:
+            # An undated reading is diagnostic only. Never mark it fresh.
+            self.data["rssi"] = service_info.rssi
         self._apply_device_identity(
             payload[ADV_IDX_MODEL],
             payload[ADV_IDX_PROTOCOL],
             payload[ADV_IDX_FIRMWARE],
         )
-        sample = getattr(service_info, "time", None)
         if not isinstance(sample, (int, float)):
-            sample = time.monotonic()
+            sample = now
         state_raw = payload[ADV_IDX_STATE]
         if self._dock_sample is not None and sample < self._dock_sample:
             self._push()

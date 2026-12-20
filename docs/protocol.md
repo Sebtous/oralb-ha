@@ -1109,8 +1109,17 @@ session while the sensors can still save it for restoration.
 Reaching the brush's target leaves the motor session active. Once the
 brush reports a stop at or beyond that target, publish the session
 immediately. A final timer notification arriving just after the stop can
-also satisfy the target. A restart can count separately. A history fallback
-target is used only for scoring.
+also satisfy the target. A history fallback target is used only for scoring.
+
+In direct mode, a motor restart within two minutes of publishing a completed
+routine can extend the original history entry. Look for a native timer reading
+within five seconds of the previous duration, then an advancing reading past
+that duration. A cached ending time alone is insufficient. A reset followed
+by progress from zero starts a new session. The matching window applies to
+the motor restart, so the confirming tick can arrive just after the deadline.
+On the next stop, update the original ID, active seconds, pressure and score
+without counting the session twice. The recent session is held in memory
+and cannot be reopened after the integration reloads.
 
 An earlier stop or an unknown target opens a 20-second pause window. Two advancing timer
 samples can confirm continuation. A coherent reset, including one first
@@ -1126,7 +1135,7 @@ replies consume the same budget. With insufficient evidence at expiry the
 fragments can count separately. The bridge adds no sleep or extra request
 to the cycle.
 
-For direct and passive streams, the first stop is published on schedule.
+For stops subject to the 20-second window, the first stop is published on schedule.
 If motor activity resumed before expiry, the existing two-minute recovery
 window allows an advancing timer pair to reconnect that active fragment to
 its counted predecessor. A restart after expiry gets no such extension.

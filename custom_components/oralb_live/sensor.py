@@ -532,6 +532,7 @@ class OralBLiveSensor(RestoreSensor):
 
     _attr_should_poll = False
     _attr_has_entity_name = True
+    _unrecorded_attributes = frozenset({"rssi_read_at"})
 
     def __init__(
         self,
@@ -898,6 +899,7 @@ class OralBLiveSensor(RestoreSensor):
                 "charger_address": data.get("charger_address"),
                 "charger_bridge_latency_ms": data.get("charger_bridge_latency_ms"),
                 "rssi": data.get("rssi"),
+                "rssi_read_at": data.get("rssi_read_at"),
                 "state_raw": data.get("state_raw"),
                 "mode_raw": data.get("mode_raw"),
                 "model": data.get("model_name"),

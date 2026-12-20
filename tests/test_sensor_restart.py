@@ -96,6 +96,40 @@ def _state(entity):
     return state
 
 
+def test_direct_rssi_uses_advertisement_time_even_after_cache_replay(tmp_path):
+    async def exercise():
+        brush = _brush(await _home(tmp_path), const.CONNECTION_MODE_LIVE)
+        brush.data.update(live=True, state="idle", data_source=const.DATA_SOURCE_DIRECT)
+        entity = await _add(brush, "toothbrush_state")
+        payload = bytes((9, 53, 42, 3, 0, 0, 3, 0, 1, 0, 4))
+
+        async def sample(rssi, timestamp):
+            frame = SimpleNamespace(
+                manufacturer_data={const.ORALB_MANUFACTURER_ID: payload},
+                rssi=rssi, time=timestamp,
+            )
+            brush._parse_advertisement(frame, track_session=False)
+            await _update(brush)
+            assert _state(entity).state == "idle"
+            attrs = _state(entity).attributes
+            assert attrs["data_source"] == const.DATA_SOURCE_DIRECT
+            return attrs["rssi"], attrs["rssi_read_at"]
+
+        assert await sample(-91, None) == (-91, None)
+        now = coordinator.time.monotonic()
+        utc = coordinator.dt_util.utcnow()
+        old, read_at = await sample(-90, now - 60)
+        assert old == -90 and abs((utc - read_at).total_seconds() - 60) < 1
+        fresh = await sample(-81, now)
+        assert fresh[0] == -81 and abs((utc - fresh[1]).total_seconds()) < 1
+        assert await sample(-64, now - 10) == fresh
+        assert await sample(-81, now) == fresh
+        assert await sample(-81, None) == fresh
+        assert await sample(-81, now + 60) == fresh
+
+    asyncio.run(exercise())
+
+
 def _assert_assumed(entity, native_value):
     assert entity.native_value == native_value
     assert _state(entity).state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)

@@ -194,7 +194,10 @@ Entity IDs stay the same when the source changes. Starting with v0.7.43, an
 advertisement-only scanner can supply brush state, time, sector and
 normal or high pressure readings. While the direct brush or charger bridge
 supplies live brushing data, advertisements can still refresh identity and
-signal strength.
+signal strength. The main toothbrush sensor pairs `rssi` in dBm with
+`rssi_read_at`, the UTC time the scanner received the advertisement.
+Direct notifications do not refresh this timestamp. The live card uses
+only readings less than 30 seconds old for its weak-signal warning.
 
 In [v0.7.44](releases/v0.7.44.md), charger/app-compatible mode queues
 nearby chargers for identification after a Home Assistant restart. It
@@ -276,9 +279,12 @@ connection is started for restoration.
 The integration reconstructs completed sessions from the live or passive
 stream. The timer keeps counting past the target as long as the motor runs.
 A confirmed stop at or beyond the brush's target publishes the session
-immediately. A restart can count as a new session. For an earlier stop or
-an unknown brush target, a 20-second pause window lets a continuing brush
-timer keep one logical session. A confirmed timer reset starts a separate session. If the
+immediately. In **Home Assistant direct**, restarting within two minutes
+updates the same history entry if the brush timer continues from the end
+of that session. A confirmed timer reset starts a separate session.
+
+For an earlier stop or an unknown brush target, a 20-second pause window
+lets a continuing brush timer keep one logical session. If the
 motor resumes just before the deadline, history can wait for the remaining
 timer replies from up to three early reads. Live updates continue throughout.
 In direct mode and with passive advertisements, the first stop can appear

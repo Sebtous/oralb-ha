@@ -35,6 +35,9 @@ ha-card {
   flex-direction:column;align-items:center;white-space:nowrap;gap:1.5cqw}
 .bb-center .bb-title {font-size:5.069cqw}
 .bb-center .bb-pause {color:var(--blue)}
+.bb-connection {position:absolute;z-index:1;top:3.414cqw;right:3.8cqw;width:10cqw;
+  color:${dark ? "#ffca66" : "#a65a00"}}
+.bb-connection svg {display:block;width:100%}
 .bb-press {position:absolute;display:flex;flex-direction:column;align-items:center;gap:1.19cqw;
   top:3.414cqw;left:2.69cqw;width:15cqw;color:var(--quiet);font-size:clamp(8px,2.483cqw,12px);
   font-weight:550;letter-spacing:.055em;line-height:1.1}
@@ -237,6 +240,14 @@ function pastel(percent, dark) {
 
 // The entity registry uses stable, untranslated keys even when the owner renames a sensor.
 const DOMAIN = "oralb_live";
+const DEFAULTS = {num_sectors:4, confetti_threshold:80, rssi_threshold:-80};
+const RSSI_MAX_AGE_MS = 30000;
+// Match AWAKE_STATES in the integration. A freshly advertising docked brush
+// is also a candidate for a direct connection.
+const AWAKE_STATES = new Set([
+  "initializing", "idle", "running", "charging", "setup", "selection_menu",
+  "session_summary", "post_brushing_summary",
+]);
 const LAYOUTS = {
   4: ["lower_left", "lower_right", "upper_left", "upper_right"],
   6: ["lower_left", "lower_front", "lower_right", "upper_right", "upper_front", "upper_left"],
@@ -249,6 +260,10 @@ const EN = {
   invalid: "Choose 4 or 6 sectors, use each sector once and set a threshold from 0 to 100.",
   charging: "Charging", target: "Target time", start: "Start brushing", paused: "Paused",
   unavailable: "Unavailable", wake: "The brush may be asleep. Press the on/off button to wake it.",
+  broadcast: "No direct connection. Only Bluetooth broadcasts are available.",
+  weakSignal: rssi => `Weak signal on the last Bluetooth broadcast (${rssi} dBm). Direct connection active.`,
+  signalThreshold: "Weak signal at or below", signalHint: "Uses Bluetooth broadcasts from the last 30 seconds.",
+  invalidSignal: "Choose a whole number from −127 to −1 dBm for the signal threshold.",
   pressure: "PRESSURE", low: "Pressure too low", normal: "Pressure just right", high: "Pressure too high",
   unknown: "Pressure unknown", elapsed: "Brushing time", prompt: "Pacer prompt",
   upper_left: "Upper left", upper_front: "Upper front", upper_right: "Upper right",
@@ -268,6 +283,10 @@ const NL = {
   invalid: "Kies 4 of 6 sectoren, gebruik elke sector één keer en kies een drempel van 0 tot 100.",
   charging: "Opladen", target: "Poetsdoel", start: "Begin met poetsen", paused: "Gepauzeerd",
   unavailable: "Niet beschikbaar", wake: "De borstel staat mogelijk in de slaapstand. Druk op de aan-uitknop om hem te activeren.",
+  broadcast: "Geen directe verbinding. Alleen Bluetooth-uitzendingen beschikbaar.",
+  weakSignal: rssi => `Zwak signaal bij de laatste Bluetooth-uitzending (${rssi} dBm). Directe verbinding actief.`,
+  signalThreshold: "Zwak signaal bij of onder", signalHint: "Gebruikt Bluetooth-uitzendingen van de laatste 30 seconden.",
+  invalidSignal: "Kies voor de signaaldrempel een geheel getal van −127 tot −1 dBm.",
   pressure: "DRUK", low: "Te weinig druk", normal: "Goede druk", high: "Te veel druk",
   unknown: "Druk onbekend", elapsed: "Poetstijd", prompt: "Poetssector",
   upper_left: "Linksboven", upper_front: "Voortanden boven", upper_right: "Rechtsboven",
@@ -288,7 +307,7 @@ function orderFor(config, n) {
 }
 
 function normalize(config, tr) {
-  const result = {num_sectors: 4, confetti_threshold: 80, ...config};
+  const result = {...DEFAULTS, ...config};
   const valid = [4, 6].every(n => {
     const order = orderFor(result, n);
     return Array.isArray(order) && order.length === n && LAYOUTS[n].every(key => order.includes(key));
@@ -296,6 +315,8 @@ function normalize(config, tr) {
   const threshold = result.confetti_threshold;
   if (!valid || ![4, 6].includes(result.num_sectors) || !Number.isInteger(threshold) ||
       threshold < 0 || threshold > 100) throw new Error(tr.invalid);
+  if (!Number.isInteger(result.rssi_threshold) || result.rssi_threshold < -127 ||
+      result.rssi_threshold > -1) throw new Error(tr.invalidSignal);
   return result;
 }
 
@@ -334,8 +355,15 @@ function readings(hass, ids) {
       (pressure?.attributes?.source === "advertisement" && level !== "high")) level = "unknown";
   const last = entity("last_session");
   const state = brush?.state;
+  const attrs = brush?.attributes || {};
+  const assumed = !!attrs.assumed_state;
+  const expectLive = !assumed && AWAKE_STATES.has(state) && attrs.connection_mode === "live";
+  const direct = expectLive && attrs.live_connection === true && attrs.data_source === "direct_brush";
   return {
-    state, assumed: !!brush?.attributes?.assumed_state,
+    state, assumed,
+    broadcastOnly: expectLive && attrs.live_connection === false && attrs.data_source === "advertisement",
+    rssi: direct ? numeric(attrs.rssi) : null,
+    rssiReadAt: direct && typeof attrs.rssi_read_at === "string" ? Date.parse(attrs.rssi_read_at) : null,
     time: seconds(entity("brushing_time") || entity("time")),
     pressure: level, battery: numeric(entity("battery")?.state),
     goal: Number.isInteger(goal) && goal > 0 ? goal : null,
@@ -444,6 +472,22 @@ function updateLive(stage, data, prompt, tr, dark) {
     progress.setAttribute("aria-valuenow", value);
     progress.querySelector("i").style.width = (100 * value / data.goal) + "%";
   }
+}
+
+function connectionWarning(message, broadcast) {
+  const icon = broadcast ? "M2 8l16 16-8 7V2l8 7L2 25" :
+    "M12 12v17M7 7a7 7 0 0 0 0 10M17 7a7 7 0 0 1 0 10M4 3a12 12 0 0 0 0 18M20 3a12 12 0 0 1 3 10";
+  return `<span class="bb-connection ${broadcast ? "bb-broadcast" : "bb-weak-signal"}" role="img"
+      aria-label="${message}" title="${message}">
+    <svg viewBox="0 0 38 34" aria-hidden="true">
+      ${broadcast ? "" : '<circle cx="12" cy="12" r="3" fill="currentColor"/>'}
+      <path d="${icon}" stroke="currentColor" fill="none"
+        stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M25 14a2 2 0 0 1 3.5 0l9 15.5a2 2 0 0 1-1.75 3H17.8a2 2 0 0 1-1.75-3Z"
+        fill="currentColor" stroke="var(--surface)" stroke-width="3" paint-order="stroke"/>
+      <path d="M26.75 20v5m0 4h.01" stroke="var(--surface)" stroke-width="2.5" stroke-linecap="round"/>
+    </svg>
+  </span>`;
 }
 
 function batteryScreen(value, tr, dark, unavailable = false) {
@@ -609,7 +653,7 @@ const RECAP_MS = 30000;
 
 class OralBLiveCard extends HTMLElement {
   static getConfigElement() { return document.createElement("oralb-live-card-editor"); }
-  static getStubConfig() { return {num_sectors:4, confetti_threshold:80}; }
+  static getStubConfig() { return {...DEFAULTS}; }
   getCardSize() { return Math.ceil((this.stage.clientHeight || 408) / 50); }
   getGridOptions() { return {columns:12, rows:"auto"}; }
 
@@ -666,6 +710,7 @@ class OralBLiveCard extends HTMLElement {
 
   reset() {
     this.request++;
+    clearTimeout(this.signalExpiry);
     clearTimeout(this.stall);
     clearTimeout(this.checkHistory);
     clearTimeout(this.expire);
@@ -822,8 +867,11 @@ class OralBLiveCard extends HTMLElement {
     const second = ms => Math.floor(ms / 1000);
     if (this.data.last && second(start) !== second(this.data.last)) return false;
     if (baseline && second(start) <= second(baseline)) {
-      const recent = row.id === this.lastShown?.id && since - this.lastShown.at < 120000;
-      return second(start) === second(baseline) && (recent || this.run.publishedDuringRun) &&
+      const recent = row.id === this.lastShown?.id && since - this.lastShown.at <= 120000;
+      // The panel may have loaded after the first recap. A matching update
+      // to Last session and a recorded pause also identify an extended row.
+      const extended = row.pauses > 0 && this.data.duration === row.duration_seconds;
+      return second(start) === second(baseline) && (recent || extended || this.run.publishedDuringRun) &&
         row.duration_seconds > duration && live.time > duration && row.duration_seconds >= live.time;
     }
     if (!this.data.last) {
@@ -831,6 +879,30 @@ class OralBLiveCard extends HTMLElement {
       if (end < since - 5000 || start > Date.now() + 5000) return false;
     }
     return true;
+  }
+
+  updateConnectionWarning() {
+    // Use current connectivity even on a frozen pause or a historical recap.
+    // Updating the overlay alone preserves the timer, pulse and confetti.
+    clearTimeout(this.signalExpiry);
+    const {broadcastOnly, rssi, rssiReadAt} = this.data;
+    const age = Date.now() - rssiReadAt;
+    const weak = Number.isInteger(rssi) && rssi >= -127 && rssi <= this.config.rssi_threshold &&
+      Number.isFinite(rssiReadAt) && age >= 0 && age < RSSI_MAX_AGE_MS;
+    const message = broadcastOnly ? this.tr.broadcast : weak ? this.tr.weakSignal(rssi) : null;
+    const warning = this.stage.querySelector(".bb-connection");
+    if (!message || !this.config.device_id) {
+      warning?.remove();
+      return;
+    }
+    if (warning?.title !== message) {
+      warning?.remove();
+      this.stage.insertAdjacentHTML("beforeend", connectionWarning(message, broadcastOnly));
+    }
+    if (weak) {
+      // Other HA updates and screen changes must never extend the reading's lifetime.
+      this.signalExpiry = setTimeout(() => this.updateConnectionWarning(), RSSI_MAX_AGE_MS - age);
+    }
   }
 
   render() {
@@ -876,6 +948,7 @@ class OralBLiveCard extends HTMLElement {
       this.stage.innerHTML = markup();
       if (celebrate) this.stopAnimation = confetti(this.stage.querySelector(".bb-recap"), this.dark);
     }
+    this.updateConnectionWarning();
     if (prompt) updateLive(this.stage, this.run.live, prompt, tr, this.dark);
   }
 }
@@ -952,7 +1025,7 @@ class OralBLiveEditor extends HTMLElement {
     const root = this.shadowRoot;
     const tr = language(this._hass);
     const hass = this._hass;
-    const {device_id, num_sectors:n, confetti_threshold:threshold} = this.config;
+    const {device_id, num_sectors:n, confetti_threshold:threshold, rssi_threshold:rssi} = this.config;
     const order = orderFor(this.config, n);
     const grip = glyph("M9 5h.02M15 5h.02M9 12h.02M15 12h.02M9 19h.02M15 19h.02",'style="stroke-width:3.5"');
     root.innerHTML = `<style>${EDITOR_STYLE}</style>
@@ -979,6 +1052,12 @@ class OralBLiveEditor extends HTMLElement {
           <span class="flex">${tr.threshold}<output for="threshold">${threshold}</output></span>
           <input type="range" min="0" max="100" step="1" value="${threshold}" id="threshold">
           <small>${tr.confirmed}</small>
+        </label>
+        <label class="cutoff" for="rssi">
+          <span class="flex">${tr.signalThreshold}<output for="rssi">${rssi} dBm</output></span>
+          <input type="range" min="-127" max="-1" step="1" value="${rssi}" id="rssi"
+            aria-valuetext="${rssi} dBm">
+          <small>${tr.signalHint}</small>
         </label>
       </div>`;
     const select = root.querySelector("select");
@@ -1018,9 +1097,15 @@ class OralBLiveEditor extends HTMLElement {
         from = null;
       };
     });
-    const slider = root.querySelector("input");
-    slider.oninput = () => { root.querySelector("output").value = slider.value; };
-    slider.onchange = () => this.change({confetti_threshold:slider.valueAsNumber});
+    for (const [id, key, unit] of [["threshold","confetti_threshold",""], ["rssi","rssi_threshold"," dBm"]]) {
+      const slider = root.getElementById(id);
+      const output = root.querySelector(`output[for="${id}"]`);
+      slider.oninput = () => {
+        output.value = slider.value + unit;
+        slider.setAttribute("aria-valuetext", output.value);
+      };
+      slider.onchange = () => this.change({[key]:slider.valueAsNumber});
+    }
   }
 }
 

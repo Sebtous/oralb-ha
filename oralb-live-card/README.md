@@ -14,7 +14,7 @@ The card works independently of Toothbrush Card and Brushing History.
    `/config/www/oralb-live-card.js`. If you create the `www` directory for the
    first time, restart Home Assistant. No build step is required.
 3. Under **Settings → Dashboards → ⋮ → Resources**, register
-   `/local/oralb-live-card.js?v=2` as a **JavaScript module**. Enable
+   `/local/oralb-live-card.js?v=4` as a **JavaScript module**. Enable
    Advanced mode in your profile if the resource controls are hidden.
    Refresh the dashboard on the panel. On updates, replace the file and
    increment the URL's version.
@@ -27,13 +27,22 @@ The card works independently of Toothbrush Card and Brushing History.
 
 Kopieer [oralb-live-card.js](oralb-live-card.js) naar
 `/config/www/oralb-live-card.js`. Voeg onder **Instellingen → Dashboards →
-⋮ → Bronnen** de URL `/local/oralb-live-card.js?v=2` toe als JavaScript-module.
+⋮ → Bronnen** de URL `/local/oralb-live-card.js?v=4` toe als JavaScript-module.
 Vernieuw het dashboard, voeg **Oral-B Live** toe en kies je tandenborstel.
 Zet de taal van het Home Assistant-profiel op het wandpaneel op Nederlands.
 De kaart en de instellingen volgen die taal automatisch.
 
 Het aantal sectoren van de borstel heeft voorrang. De kleuren tonen hoeveel
 tijd er voor elke sector is verstreken. De kaart meet geen tandpositie.
+
+Een geel Bluetooth-pictogram met een waarschuwing rechtsboven betekent
+dat de borstel wakker is en Home Assistant alleen Bluetooth-uitzendingen
+ontvangt. Een geel antennepictogram betekent dat er een directe verbinding
+is, maar dat het laatst gemeten signaal zwak was. De standaarddrempel
+is −80 dBm. Je kunt deze aanpassen in de kaartinstellingen. De waarschuwing
+verdwijnt 30 seconden na de meting. Beide pictogrammen verschijnen alleen
+in de directe verbindingsmodus.
+
 Drie grijze balkjes betekenen dat de druk onbekend is. Bij een pauze
 verdwijnt de drukindicator en knippert de verstreken poetstijd.
 De timer loopt door als je het poetsdoel bereikt. Stop je daarna, dan
@@ -53,6 +62,7 @@ num_sectors: 4
 sector_order: [lower_left, lower_right, upper_left, upper_right]
 sector_order_6: [lower_left, lower_front, lower_right, upper_right, upper_front, upper_left]
 confetti_threshold: 80
+rssi_threshold: -80
 ```
 
 - **Sectors** selects 4 or 6. The reported count wins when the brush
@@ -64,14 +74,30 @@ confetti_threshold: 80
 - **Confetti above** accepts integers from 0 to 100. Only a confirmed single
   score strictly above the threshold triggers confetti. Set it to 100 to
   disable the effect. The card respects reduced motion.
+- **Weak signal at or below** accepts whole numbers from −127 to −1 dBm.
+  At the default of −80 dBm, a recent −90 dBm reading triggers the warning
+  and a −70 dBm reading clears it.
 
 ## What to expect
 
 - **Charging** shows the reported battery percentage. The last bar pulses
-  until full. A dash means no battery reading.
+  until full. At 100% only the battery graphic and percentage remain.
+  A dash means no battery reading.
 - **Unavailable** shows a gray battery without a percentage when the brush
   is asleep, unreachable or only has a retained state. Press the on/off
   button to wake it.
+- **Bluetooth warning** appears at the top right in Home Assistant direct
+  mode when the awake brush is broadcasting and the live link is down.
+  This includes charging while awake. It tracks the current connection
+  even on the pause and recap screens. Retained states, sleep and
+  charger/app-compatible mode suppress the warning.
+- **Antenna warning** appears instead when the direct link is active and
+  the last advertisement had a weak signal. It clears on a stronger reading
+  or 30 seconds after the sample, whichever comes first. The card uses
+  `rssi` and `rssi_read_at` on the main toothbrush sensor. It skips
+  undated readings from older integrations. A connected brush may stop
+  advertising, and the receiving scanner may differ from the connected
+  adapter. A weak broadcast alone cannot establish packet loss.
 - **Start brushing** shows the brush's target when available. Start the
   brush to begin. The card sends no commands to the brush.
 - **Brushing** counts up using the brush timer. The blue outline follows
@@ -89,7 +115,9 @@ confetti_threshold: 80
   timer resumes the live display.
 - **Session complete** appears immediately when the motor stops at or beyond
   the brush's target. Keep brushing past the target and the timer keeps
-  counting up. A restart after completion may count as a new session.
+  counting up. In direct mode, if the brush restarts within two minutes
+  and its timer continues, the next recap updates the same session.
+  A timer reset starts a new session.
   The card reads the confirmed result from `oralb_live.get_sessions`.
   It shows the same duration, single score and provisional status as
   [Brushing History](../brushing-history-card/README.md#reading-the-card).

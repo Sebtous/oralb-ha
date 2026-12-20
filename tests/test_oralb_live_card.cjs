@@ -76,6 +76,11 @@ async function testCard(browser) {
   const clock = () => text(".bb-clock-value");
   const count = selector => loc(selector).count();
   const advance = ms => page.clock.fastForward(ms);
+  const broadcast = {connection_mode:"live",live_connection:false,data_source:"advertisement"};
+  const direct = {connection_mode:"live",live_connection:true,data_source:"direct_brush"};
+  const warning = loc(".bb-broadcast");
+  const weak = loc(".bb-weak-signal");
+  const sampleTime = (age=0) => page.evaluate(ms=>new Date(Date.now()-ms).toISOString(),age);
   const screenshot = async name => {
     if (process.env.CARD_SCREENSHOTS) await page.screenshot({
       path:path.join(process.env.CARD_SCREENSHOTS, name+".png"),fullPage:true});
@@ -106,13 +111,25 @@ async function testCard(browser) {
   assert.equal(await count('.bb-battery rect[height="90"]'),10);
   await fit();
   await screenshot("charged");
+  await feed({toothbrush_state:["charging",broadcast]});
+  assert.equal(await warning.count(),1);
+  assert.match(await warning.getAttribute("aria-label"),/Only Bluetooth broadcasts/);
+  await screenshot("broadcast-charged");
+  for (const attrs of [direct, {}, {...broadcast,live_connection:true},
+      {...broadcast,connection_mode:"charger_priority"}, {...broadcast,data_source:"charger_bridge"},
+      {...broadcast,live_connection:undefined}, {...broadcast,data_source:"direct_brush"}]) {
+    await feed({toothbrush_state:["charging",attrs]});
+    assert.equal(await warning.count(),0);
+  }
   await feed({battery:99});
   assert.equal(await text(".bb-charge .bb-title"),"Charging");
   assert.equal(await count(".bb-title svg,.bb-pulsing"),2);
   await feed({battery:"unknown"});
   assert.match(await text(".bb-charge"),/—/);
-  for (const state of ["unavailable", "unknown", "sleeping", ["charging",{assumed_state:true}]]) {
-    await feed({toothbrush_state:state,battery:86});
+  for (const state of ["unavailable","unknown","sleeping","transport","charging","idle"]) {
+    const assumed_state = ["charging","idle"].includes(state);
+    await feed({toothbrush_state:[state,{...broadcast,assumed_state}],battery:86});
+    assert.equal(await warning.count(),0);
     assert.equal(await text(".bb-title"),"Unavailable");
     assert.match(await text(".bb-wake"),/on\/off button/);
     assert.equal(await count(".bb-unavailable .bb-big,.bb-pulsing"),0);
@@ -127,11 +144,50 @@ async function testCard(browser) {
   await screenshot("unavailable-nl");
   await feed({toothbrush_state:"charging"},{lang:"en",dark:true});
   assert.equal(await count(".bb-pulsing"),1);
-  await feed({toothbrush_state:"selection_menu",brushing_time:99});
+  await feed({toothbrush_state:["selection_menu",broadcast],brushing_time:99});
+  assert.equal(await warning.count(),1);
   assert.equal(await clock(),"2:00");
   await screenshot("ready");
-  await feed({toothbrush_state:"idle"});
+  await feed({toothbrush_state:["idle",broadcast]});
+  assert.equal(await warning.count(),1);
+  await feed({toothbrush_state:["idle",direct]});
+  assert.equal(await warning.count(),0);
   assert.equal(await count(".bb-ready"),1);
+  // The direct link's most recent advertisement may predate the dashboard.
+  const signal = {...direct,rssi:-80,rssi_read_at:await sampleTime(10000)};
+  for (const attrs of [{...signal,rssi:-79},{...signal,rssi:-999},{...signal,rssi:null},
+      {...signal,rssi_read_at:undefined},{...signal,rssi_read_at:"unknown"},
+      {...signal,rssi_read_at:await sampleTime(30000)},{...signal,rssi_read_at:await sampleTime(-1000)},
+      {...signal,connection_mode:"charger_priority"},{...signal,live_connection:false},
+      {...signal,assumed_state:true},{...signal,data_source:"advertisement"}]) {
+    await feed({toothbrush_state:["idle",attrs]});
+    assert.equal(await count(".bb-connection"),0);
+  }
+  await feed({toothbrush_state:["idle",signal]});
+  assert.match(await weak.getAttribute("aria-label"),/last Bluetooth broadcast \(-80 dBm\)/);
+  await advance(15000);
+  await feed({toothbrush_state:["charging",signal],battery:98});
+  await advance(4999);
+  assert.equal(await weak.count(),1);
+  await advance(1);
+  assert.equal(await weak.count(),0);
+  await feed({toothbrush_state:["charging",{...signal,rssi_read_at:await sampleTime()}]});
+  assert.equal(await weak.count(),1);
+  await config({rssi_threshold:-85});
+  assert.equal(await weak.count(),0);
+  await advance(5000);
+  const weakReading = {...direct,rssi:-90,rssi_read_at:await sampleTime()};
+  await feed({toothbrush_state:["charging",weakReading]},{lang:"nl",dark:false});
+  assert.match(await weak.getAttribute("title"),/Zwak signaal.*-90 dBm/);
+  await screenshot("weak-signal-nl");
+  await advance(20000);
+  await feed({toothbrush_state:["charging",{...weakReading,rssi_read_at:await sampleTime()}]});
+  await advance(10000);
+  assert.equal(await weak.count(),1);
+  await feed({toothbrush_state:["sleeping",{...weakReading,rssi_read_at:await sampleTime()}]});
+  assert.equal(await weak.count(),0);
+  await feed({toothbrush_state:["idle",direct]},{lang:"en",dark:true});
+  await config({});
   assert.equal(await page.evaluate(()=>historyCalls.length),0);
   await feed({toothbrush_state:"running",brushing_time:0,pressure:["normal",{source:"direct_brush"}]});
   assert.equal(await clock(),"0:00");
@@ -145,6 +201,18 @@ async function testCard(browser) {
   assert.ok(await marker.evaluate(node=>node.isConnected));
   assert.equal(await loc(".bb-fill").getAttribute("aria-valuenow"),"75");
   await screenshot("brushing");
+  const lastSignal = {...direct,rssi:-90,rssi_read_at:await sampleTime()};
+  await feed({toothbrush_state:["running",lastSignal]});
+  assert.equal(await weak.count(),1);
+  await screenshot("weak-signal-running");
+  await feed({toothbrush_state:["running",{...lastSignal,rssi:-65}]});
+  assert.equal(await weak.count(),0);
+  await feed({toothbrush_state:["running",{...lastSignal,...broadcast}]});
+  assert.equal(await warning.count(),1);
+  assert.equal(await weak.count(),0);
+  assert.ok(await marker.evaluate(node=>node.isConnected));
+  assert.equal(await clock(),"1:15");
+  await screenshot("broadcast-running");
   for (const [pressure,source,index] of [["normal","direct_brush",1],["high","advertisement",2],
       ["low","direct_brush",0],["normal","advertisement",-1],["unknown",null,-1]]) {
     await feed({pressure:[pressure,{source}]});
@@ -157,6 +225,10 @@ async function testCard(browser) {
   assert.equal(await count(".bb-paused"),1);
   assert.equal(await count(".bb-press"),0);
   assert.equal(await clock(),"1:15");
+  assert.equal(await warning.count(),1);
+  await feed({toothbrush_state:["running",direct]});
+  assert.equal(await warning.count(),0);
+  assert.equal(await count(".bb-paused"),1);
   await screenshot("paused");
   await feed({brushing_time:76});
   assert.equal(await count(".bb-press"),1);
@@ -169,7 +241,8 @@ async function testCard(browser) {
   assert.equal(await clock(),"2:02");
   assert.equal(await loc(".bb-fill i").evaluate(e=>e.style.width),"100%");
   await feed({brushing_time:0});
-  await feed({toothbrush_state:"charging",battery:74});
+  await feed({toothbrush_state:["charging",broadcast],battery:74});
+  assert.equal(await warning.count(),1);
   assert.equal(await count(".bb-paused"),0);
   assert.equal(await count(".bb-recap"),1);
   assert.equal(await clock(),"2:02");
@@ -180,6 +253,17 @@ async function testCard(browser) {
     type:"call_service",domain:"oralb_live",service:"get_sessions",service_data:{device_id:"a",limit:1},return_response:true,
   });
   assert.equal(await text(".bb-dial strong"),"88");
+  assert.equal(await warning.count(),1);
+  const celebration = await loc(".bb-confetti").elementHandle();
+  await feed({toothbrush_state:["sleeping",broadcast]});
+  assert.equal(await warning.count(),0);
+  await feed({toothbrush_state:["post_brushing_summary",broadcast]});
+  assert.equal(await warning.count(),1);
+  await feed({toothbrush_state:["charging",lastSignal]});
+  assert.equal(await weak.count(),1);
+  await feed({toothbrush_state:["charging",direct]});
+  assert.ok(await celebration.evaluate(node=>node.isConnected));
+  assert.equal(await warning.count(),0);
   assert.equal(await clock(),"2:02");
   assert.equal(await count(".bb-confetti"),1);
   await page.clock.runFor(550);
@@ -205,6 +289,12 @@ async function testCard(browser) {
   await publish(2,{value:81},132);
   assert.equal(await clock(),"2:12");
   assert.equal(await text(".bb-dial strong"),"81");
+  await page.evaluate(()=>{card.remove();document.body.append(card);card.hass=ha;});
+  await feed({toothbrush_state:"running",brushing_time:133});
+  await feed({brushing_time:137});
+  await feed({toothbrush_state:"idle"});
+  await publish(2,{value:82},137,{pauses:2});
+  assert.equal(await text(".bb-dial strong"),"82");
 
   // A non-default target and a late timer sample. No completion on signal loss.
   await feed({toothbrush_state:"running",routine_length:90,brushing_time:90});
@@ -286,7 +376,13 @@ async function testCard(browser) {
   for (const width of [320,390,480]) {
     await page.setViewportSize({width,height:width});
     for (const dark of [true,false]) {
-      await feed({},{lang:"nl-NL",dark});
+      await feed({toothbrush_state:["running",broadcast]},{lang:"nl-NL",dark});
+      assert.match(await warning.getAttribute("title"),/Geen directe verbinding/);
+      assert.ok(await warning.evaluate(node=>{
+        const box = node.getBoundingClientRect(), stage = node.parentElement.getBoundingClientRect();
+        return box.right <= stage.right && box.left > stage.left + stage.width * .8 &&
+          box.top >= stage.top && box.bottom < stage.top + stage.height * .2;
+      }));
       assert.equal(await text(".bb-press"),"DRUK");
       assert.equal(await text(".bb-center .bb-title"),"Rechtsonder");
       await fit();
@@ -395,17 +491,24 @@ async function testCard(browser) {
   await loc("[data-n='6']").click();
   assert.equal(await count("li"),6);
   await loc(".down").first().click();
-  await loc("input").fill("93");
-  await page.setViewportSize({width:480,height:780});
+  await loc("#threshold").fill("93");
+  assert.equal(await loc("#rssi").inputValue(),"-80");
+  await loc("#rssi").fill("-85");
+  assert.equal(await text('output[for="rssi"]'),"-85 dBm");
+  await page.setViewportSize({width:480,height:940});
   await screenshot("editor");
   await loc("[data-n='4']").click();
   const edit = await page.evaluate(()=>edits.at(-1));
   assert.equal(edit.confetti_threshold,93);
+  assert.equal(edit.rssi_threshold,-85);
   assert.equal(edit.device_id,"a");
   assert.equal(edit.sector_order_6[0],"lower_front");
   assert.equal(edit.sector_order[0],"lower_right");
   for (const patch of [{sector_order:["upper_left"]},{num_sectors:5},{confetti_threshold:101}]) {
     await assert.rejects(config(patch),/Kies 4 of 6/);
+  }
+  for (const rssi_threshold of [-128,-80.5,0,"-80"]) {
+    await assert.rejects(config({rssi_threshold}),/signaaldrempel/);
   }
 
   // Two shadow roots can reuse SVG IDs. An older panel can also size the
