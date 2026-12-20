@@ -566,6 +566,12 @@ the category is stable. Missing data can produce a range or an unavailable
 score. A score calculated from a protocol 9 saved summary is **provisional**.
 Direct mode uses the live measurements and skips saved-record recovery.
 
+**Configure → History fallback target (seconds)** defaults to 120 per brush.
+The history card labels this target as a fallback whenever the session has
+no brush-reported target. Changing the option recalculates those sessions,
+including older rows. [Broadcast-only sessions](brushing-history-card/README.md#bluetooth-broadcast-with-no-score)
+still lack the pressure detail required to score them.
+
 **Configure → Brush owner** can label new sessions on a dedicated handle.
 Leave it blank on a shared handle. Motion recording is optional and disabled
 by default. The [firmware 42 test guide](docs/io5-capture.md) explains how

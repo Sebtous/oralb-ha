@@ -35,6 +35,7 @@ class SessionCapture:
     _high_run: float = 0
     _passive_high: float | None = None
     sources: set[str] = field(default_factory=set)
+    direct_issue: str | None = None
     _previous: tuple[float, str, float] | None = None
 
     def append(self, at: float, name: str, payload: bytes | bytearray) -> None:
@@ -100,6 +101,7 @@ class SessionCapture:
         self.id = previous.id
         self.pauses = previous.pauses + 1
         self.sources.update(previous.sources)
+        self.direct_issue = self.direct_issue or previous.direct_issue
         self.low += previous.low
         self.normal += previous.normal
         self.high += previous.high
@@ -113,11 +115,14 @@ class SessionCapture:
 
     def pressure(self, duration: int, source: str | None) -> dict:
         if not self.sources:
-            return pressure_summary(
+            result = pressure_summary(
                 duration, DATA_SOURCE_ADVERTISEMENT if self._passive_high is not None else source,
                 high=round(self._passive_high, 3) if self._passive_high is not None else None,
                 reason="no_three_state_pressure",
             )
+            if self.direct_issue:
+                result["direct_issue"] = self.direct_issue
+            return result
         source = next(iter(self.sources)) if len(self.sources) == 1 else "mixed"
         total = self.low + self.high + self.normal
         # The handle timer reports whole seconds. Reconcile only the last

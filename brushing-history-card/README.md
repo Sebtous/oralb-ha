@@ -17,7 +17,7 @@ sessions from Home Assistant, including when the toothbrush is asleep.
    it for the first time, restart HA after copying. There is no build step.
 3. Enable **Advanced mode** in your HA user profile if the resource controls
    are hidden. Under **Settings → Dashboards → ⋮ → Resources**, add
-   `/local/brushing-history-card.js?v=1` as a **JavaScript module**. Refresh
+   `/local/brushing-history-card.js?v=3` as a **JavaScript module**. Refresh
    the dashboard. For a YAML-managed dashboard, register the same URL with
    `type: module` in your Lovelace resources.
 4. Edit your dashboard, add **Brushing History**, and select the toothbrush.
@@ -45,14 +45,27 @@ window, normally 20 seconds, after stopping. The newest session opens first.
 Select a row to expand or collapse it. Dates use the HA time zone. The
 card refreshes on reconnect and when the brush's history revision changes.
 
+* **⚠ No live data** marks sessions with only Bluetooth broadcasts or a
+  saved brush summary. Expand the row for details, including any recorded
+  connection problem. A saved summary can still supply a score. If HA
+  captured live readings directly or through the charger, the warning
+  stays off even when a later saved summary updates the session.
+* **Target** uses the brush's pacer schedule or its saved session target.
+  When neither supplied a positive value, the card shows **2:00 target
+  (fallback)** by default. Change **History fallback target (seconds)** under
+  **Settings → Devices & services → Oral-B Live → Configure** for that brush.
+  The integration updates existing and new sessions with missing targets
+  and recalculates eligible scores. It preserves brush-reported targets.
+  A later saved record with an actual target replaces the fallback. No
+  brush setting, live target entity or Recorder data is changed.
 * **Score** is 100 × normal-pressure seconds divided by the greater of
   target and active seconds, rounded to the nearest integer with halves
   rounded up. For 105 normal seconds in a two-minute session with a
   two-minute target, that gives 88. This is a routine metric. It cannot
   establish cleanliness or coverage.
 * **A range** shows the effect of up to 5% unknown time. The color uses
-  the lower bound. **—** means the target, pressure coverage or source was
-  insufficient. **0** means there was enough data to calculate zero.
+  the lower bound. **—** means the data was insufficient for a score.
+  **0** means there was enough data to calculate zero.
 * **Provisional** identifies a score based on the protocol 9 saved record
   layout pending hardware verification. Direct mode uses the observed
   pressure stream. Brief gaps remain unknown. Charger and advertisement
@@ -63,6 +76,22 @@ card refreshes on reconnect and when the brush's history revision changes.
   green at or above that share. For a two-minute target each share is
   20 seconds. The brusher's left is shown on the left. Region times never
   change the score.
+
+### Bluetooth broadcast with no score
+
+The **Target duration** entity can show a restored value even when there
+was no schedule available for a particular session. A fallback fills that
+gap. Broadcasts carry only a high-pressure flag. The other seconds remain
+unknown because they could be low or normal. Changing the target cannot
+recover those readings.
+
+If you selected **Home Assistant direct**, check **Developer Tools → States**
+while the motor is running. Look for `live_connection: true` and
+`data_source: direct_brush` on **Toothbrush state** and `source: direct_brush`
+on **Pressure**. The card can show connection failures recorded during new
+sessions without three-state readings. If HA has no connectable path, check
+the Bluetooth adapter or proxy. If the connection fails, check whether
+another client such as the phone app has the brush's single connection.
 
 ## Automations and privacy
 
@@ -80,7 +109,8 @@ response_variable: brushing
 The response includes `schema_version`, `revision`, `revision_entity_id` and
 `sessions` in descending start order. Pass an optional `session_id` from
 `brushing.sessions[0].id` to retrieve one row by its stable local ID. Each
-row includes UTC start, duration and target in seconds, pressure totals,
+row includes UTC start, duration and target in seconds, `target_source`
+(`FF26`, `FF29` or `fallback`), pressure totals,
 score bounds and analysis status. A later correction can revise an older row.
 Missing measurements are null. No raw packets are returned.
 

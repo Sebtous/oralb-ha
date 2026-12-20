@@ -8,6 +8,8 @@ from math import isfinite
 from typing import Any
 from uuid import uuid4
 
+from .const import DEFAULT_HISTORY_FALLBACK_SECONDS
+
 HISTORY_LIMIT = 100
 SCHEMA_VERSION = 1
 SCORE_VERSION = 1
@@ -93,7 +95,8 @@ def unavailable(reason: str) -> dict:
 class SessionHistory:
     """One immutable-by-replacement row per logical session, newest first."""
 
-    def __init__(self) -> None:
+    def __init__(self, fallback_seconds: int = DEFAULT_HISTORY_FALLBACK_SECONDS) -> None:
+        self.fallback_seconds = fallback_seconds
         self.revision = 0
         self.rows: dict[str, dict[str, Any]] = {}
 
@@ -162,8 +165,23 @@ class SessionHistory:
             None,
         )
 
+    def apply_fallback_targets(self) -> None:
+        """Upgrade old rows and apply option changes only to unmeasured targets."""
+        for row in list(self.rows.values()):
+            if not row.get("target_duration_seconds") or row.get("target_source") == "fallback":
+                self.save(row["id"])
+
     def save(self, session_id: str, **fields: Any) -> dict:
-        row = {**self.rows.get(session_id, {}), **fields, "id": session_id}
+        previous = self.rows.get(session_id, {})
+        row = {**previous, **fields, "id": session_id}
+        # A zero FF29 target or a resumed fragment with no schedule must
+        # never erase a target already reported for this same brushing.
+        if not row.get("target_duration_seconds") and previous.get("target_duration_seconds"):
+            row["target_duration_seconds"] = previous["target_duration_seconds"]
+            row["target_source"] = previous.get("target_source")
+        if not row.get("target_duration_seconds") or row.get("target_source") == "fallback":
+            row["target_duration_seconds"] = self.fallback_seconds
+            row["target_source"] = "fallback"
         row["score"] = score(row["duration_seconds"], row.get("target_duration_seconds"), row["pressure"])
         if self.rows.get(session_id) == row:
             return row

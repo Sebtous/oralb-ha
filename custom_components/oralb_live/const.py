@@ -43,6 +43,8 @@ def brush_firmware_version(
 # the brush and cannot be engineered away, so it is a per-entry option.
 CONF_CONNECTION_MODE = "connection_mode"
 CONF_CAPTURE_MOTION = "capture_motion"
+CONF_HISTORY_FALLBACK_SECONDS = "history_fallback_seconds"
+DEFAULT_HISTORY_FALLBACK_SECONDS = 120
 CONF_PROFILE = "profile"
 CONF_SESSION_PROCESSOR = "session_processor"
 # Home Assistant direct: seize and hold the brush slot for notification-rate

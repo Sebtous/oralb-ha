@@ -4,7 +4,7 @@ const STYLE = `
   .history .bh {
     --bg:light-dark(#fff,#1c1e22); --ink:light-dark(#172c39,#edf4fa); --soft:light-dark(#526775,#afc3cf);
     --line:light-dark(#dce5eb,#39444d); --tile:light-dark(#f5f9fc,#232e36); --active:light-dark(#e4f3fc,#203f50);
-    --ok:light-dark(#118677,#44c5ae);
+    --ok:light-dark(#118677,#44c5ae); --warning:light-dark(#875000,#ffca70);
     --lo:light-dark(#dfa137,#f2bd61); --hi:light-dark(#d95f51,#ff897e); --miss:light-dark(#b4c3ce,#7c8b97);
     --neutral:light-dark(#d3e2ec,#445866); --gap:17px;
     background:var(--bg);color:var(--ink);border-radius:var(--ha-card-border-radius, 14px);overflow:hidden;
@@ -24,6 +24,10 @@ const STYLE = `
   .history button.bh-cols[aria-expanded=true] {background:var(--active);font-weight:550}
   .history .bh-when {display:flex;column-gap:8px;align-items:baseline;flex-wrap:wrap}
   .history .bh-when small {font-size:12px;color:var(--soft);font-weight:400}
+  .history .bh-warning {color:var(--warning);display:inline-flex;align-items:center;gap:4px;
+    font-size:11px;font-weight:600;line-height:1.25;overflow-wrap:normal}
+  .history .bh-warning svg {flex:none}
+  .history .bh-warning-note {color:var(--warning);font-size:12px;line-height:1.45;margin-top:8px}
   .history .bh-key>span:nth-child(4),.history .bh-score {justify-self:end;text-align:center;width:76px}
   .history .bh-key>span:nth-child(4) {font-weight:600;color:var(--ink)}
   .history .bh-colour {
@@ -73,6 +77,7 @@ const STYLE = `
     .history .bh-key>span:nth-child(4),.history .bh-score {width:64px}
     .history .bh-score.bh-range {font-size:14px}
     .history .bh-when small {font-size:11px}
+    .history .bh-warning {font-size:10px;gap:2px}
   }
   @media(pointer:coarse){.history .bh select{min-height:44px;font-size:16px}}
 
@@ -94,8 +99,30 @@ const STYLE = `
 const REGIONS = ["upper_left","upper_front","upper_right","lower_left","lower_front","lower_right"];
 const SOURCES = {
   direct_brush:"Direct Bluetooth", retained_session:"Saved by brush",
-  charger_bridge:"Charger bridge", advertisement:"Bluetooth broadcast",
+  charger_bridge:"Charger bridge", advertisement:"Bluetooth broadcast", mixed:"Mixed sources",
 };
+const DIRECT_ISSUES = {
+  no_connectable_path:"HA found no Bluetooth adapter or proxy able to connect to the brush.",
+  connection_failed:"A direct Bluetooth connection attempt failed.",
+  setup_failed:"The brush connected, but Bluetooth setup failed.",
+};
+const WARNING_ICON = `<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"
+  fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M8 1.5 15 14H1Z M8 6v3.2 M8 11.6v.1"/></svg>`;
+
+function liveWarning(row) {
+  // A later saved summary can replace the totals while preserving live readings.
+  const observed = row.live_pressure ?? row.pressure;
+  const source = observed.source ?? row.source;
+  const quality = row.capture_quality;
+  if (quality?.motion?.unique_samples > 0 || quality?.pressure?.unique_samples > 0) return "";
+  if (source !== "advertisement" && source !== "retained_session" && !observed.direct_issue) return "";
+  const detail = DIRECT_ISSUES[observed.direct_issue] ||
+    (row.source === "retained_session" ? "The brush supplied a saved summary." :
+      source === "advertisement" ? "HA received only Bluetooth broadcasts." : "");
+  return ("Live connection data was unavailable for this session. " + detail).trim();
+}
+
 const REASONS = {
   unknown_target:"Target duration unavailable",
   incomplete_pressure:"Incomplete pressure data",
@@ -173,14 +200,16 @@ function regionView(row) {
     <div class="bh-note" style="text-align:center">${seconds(result.unknown_seconds)} unassigned · ${seconds(result.out_of_mouth_seconds)} out of mouth</div>`;
 }
 
-function details(row, score) {
+function details(row, score, warning) {
   const p = row.pressure;
   const states = [
     ["Normal",p.normal_seconds,"ok"], ["Low",p.low_seconds,"lo"],
     ["High",p.high_seconds,"hi"], ["Unknown",p.unknown_seconds,"miss"],
   ];
-  const source = SOURCES[row.source] || "Local summary";
-  const target = row.target_duration_seconds > 0 ? duration(row.target_duration_seconds) + " target" : "Target unavailable";
+  const source = SOURCES[p.source] || SOURCES[row.source] || "Local summary";
+  const target = row.target_duration_seconds > 0
+    ? duration(row.target_duration_seconds) + (row.target_source === "fallback" ? " target (fallback)" : " target")
+    : "Target unavailable";
   const context = [row.profile, source, target];
   if (row.pauses > 0) context.push(row.pauses + (row.pauses === 1 ? " pause" : " pauses"));
   if (p.longest_high_seconds > 0)
@@ -191,9 +220,14 @@ function details(row, score) {
   }).join("");
   const lines = states.map(([name,n,key]) =>
     `<div class="bh-line"><i class="bh-dot" style="background:var(--${key})"></i>${name}<span>${seconds(n)}</span></div>`).join("");
+  const note = row.score?.reason === "no_three_state_pressure" && p.source === "advertisement"
+    ? "No score. Bluetooth broadcasts can’t distinguish low from normal pressure."
+    : score.note;
   return `<div><h3>Pressure</h3><div class="bh-sub">${escapeText(context.filter(Boolean).join(" · "))}</div>
+    ${warning ? `<div class="bh-warning-note">${escapeText(warning)}</div>` : ""}
     <div class="bh-bar" aria-hidden="true">${segments}</div>${lines}
-    <div class="bh-score-note">${score.note}</div></div><div>${regionView(row)}</div>`;
+    <div class="bh-score-note">${note}</div>
+    </div><div>${regionView(row)}</div>`;
 }
 
 class BrushingHistoryCard extends HTMLElement {
@@ -318,14 +352,18 @@ class BrushingHistoryCard extends HTMLElement {
           const active = duration(row.duration_seconds);
           const high = seconds(row.pressure.high_seconds);
           const open = this._selected === row.id;
-          const aria = `${when} ${time}, duration ${active}, high pressure ${high}, ${value.label}`;
+          const warning = liveWarning(row);
+          const aria = `${when} ${time}, duration ${active}, high pressure ${high}, ${value.label}` +
+            (warning ? ". " + warning : "");
           return `<div class="bh-entry">
             <button type="button" class="bh-cols" data-id="${escapeText(row.id)}" aria-label="${escapeText(aria)}"
                 aria-expanded="${open}" aria-controls="detail-${index}">
-              <span class="bh-when">${escapeText(when)}<small>${escapeText(time)}</small></span>
+              <span class="bh-when">${escapeText(when)}<small>${escapeText(time)}</small>
+                ${warning ? `<span class="bh-warning" title="${escapeText(warning)}">${WARNING_ICON}No live data</span>` : ""}
+              </span>
               <span>${active}</span><span>${high}</span>${value.markup}<span class="bh-arrow" aria-hidden="true"></span>
             </button>
-            <div class="bh-body" id="detail-${index}" ${open?"":"hidden"}>${open?details(row,value):""}</div>
+            <div class="bh-body" id="detail-${index}" ${open?"":"hidden"}>${open?details(row,value,warning):""}</div>
           </div>`;
         }).join("")}</div>
       </section></ha-card>`;

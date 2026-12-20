@@ -45,6 +45,7 @@ async function testCard(browser) {
   const score = page.locator(".bh-score");
   await button.first().waitFor();
   assert.equal(await button.count(), 5);
+  assert.equal(await page.locator(".bh-warning").count(),0);
   assert.deepEqual(await page.evaluate(() => requests), [{
     type:"call_service",domain:"oralb_live",service:"get_sessions",
     service_data:{device_id:"handle",limit:7},return_response:true,
@@ -81,6 +82,56 @@ async function testCard(browser) {
   assert.equal(await page.locator(".bh-body:visible").count(),0);
   await button.nth(4).click();
   assert.match(await page.locator(".bh-body:visible").innerText(),/Target duration unavailable/);
+  await page.evaluate(() => {
+    // Both rows now use a saved summary. Only the first had live readings.
+    Object.assign(rows[0], {source:"retained_session",live_pressure:{source:"direct_brush"}});
+    rows[1].source = "retained_session";
+    rows[3].source = "advertisement";
+    rows[3].pressure.source = "charger_bridge";
+    rows[4].source = "advertisement";
+    rows[4].capture_quality = {motion:{unique_samples:25}};
+    Object.assign(rows[2], {
+      duration_seconds:150, target_source:"fallback", source:"advertisement",
+      pressure:{source:"advertisement", direct_issue:"no_connectable_path", normal_seconds:null, low_seconds:null,
+        high_seconds:14.5, unknown_seconds:135.5},
+      score:{lower:null,upper:null,reason:"no_three_state_pressure"},
+    });
+    setHass(3);
+  });
+  assert.deepEqual(await page.locator("button:has(.bh-warning)").evaluateAll(
+    nodes => nodes.map(n => n.dataset.id)), ["1","2"]);
+  assert.match(await button.nth(2).getAttribute("aria-label"),/Live connection data was unavailable/);
+  assert.equal(await button.nth(2).getAttribute("aria-expanded"),"false");
+  await button.nth(1).click();
+  assert.match(await page.locator(".bh-warning-note").innerText(),/saved summary/);
+  assert.match(await score.nth(1).textContent(),/49–50/);
+  await button.nth(2).click();
+  const detail = await page.locator(".bh-body:visible").innerText();
+  assert.match(detail,/2:00 target \(fallback\)/);
+  assert.match(detail,/broadcasts can’t distinguish low from normal/);
+  assert.match(detail,/no Bluetooth adapter or proxy/);
+  assert.match(detail,/135\.5 s/);
+  assert.equal(await score.nth(2).textContent(),"—");
+  for (const width of [320,390,720]) {
+    await page.setViewportSize({width,height:820});
+    for (const dark of [false,true]) {
+      await page.evaluate(d => setHass(3,d),dark);
+      assert.equal(await page.locator(".bh").evaluate(n => n.scrollWidth > n.clientWidth),false);
+      assert.ok(await page.locator(".bh-warning").evaluateAll(nodes =>
+        nodes.every(n => n.getBoundingClientRect().right <= n.parentElement.getBoundingClientRect().right + 1)));
+      if (process.env.CARD_SCREENSHOTS)
+        await page.screenshot({path:path.join(process.env.CARD_SCREENSHOTS,"warning-"+width+"-"+dark+".png"), fullPage:true});
+    }
+  }
+  await page.evaluate(() => {
+    rows[1].live_pressure = {source:"advertisement",direct_issue:"connection_failed"};
+    rows[2].pressure = {source:"mixed",high_seconds:5,normal_seconds:125,low_seconds:20,unknown_seconds:0};
+    setHass(4);
+  });
+  assert.equal(await page.locator(".bh-warning").count(),1);
+  assert.equal(await page.locator(".bh-warning-note").count(),0);
+  await button.nth(1).click();
+  assert.match(await page.locator(".bh-warning-note").innerText(),/connection attempt failed/);
   await page.locator("select").selectOption("3");
   assert.equal(await button.count(),3);
   assert.equal(await page.evaluate(()=>requests.at(-1).service_data.limit),3);
@@ -90,7 +141,7 @@ async function testCard(browser) {
   await page.getByText("Retry").click();
   assert.match(await page.locator(".bh-message").innerText(),/No completed sessions/);
   await page.evaluate(()=>{card.remove();ha.connection.dispatchEvent(new Event("ready"));});
-  assert.equal(await page.evaluate(()=>requests.length),5);
+  assert.equal(await page.evaluate(()=>requests.length),7);
   assert.deepEqual(failures,[]);
 }
 

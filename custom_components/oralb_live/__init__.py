@@ -11,9 +11,11 @@ from homeassistant.helpers.typing import ConfigType
 from .const import (
     CONF_CAPTURE_MOTION,
     CONF_CONNECTION_MODE,
+    CONF_HISTORY_FALLBACK_SECONDS,
     CONF_PROFILE,
     CONF_SESSION_PROCESSOR,
     DEFAULT_CONNECTION_MODE,
+    DEFAULT_HISTORY_FALLBACK_SECONDS,
     DOMAIN,
 )
 from .coordinator import OralBLiveCoordinator
@@ -37,6 +39,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator = OralBLiveCoordinator(
         hass, address, entry.title, mode,
         capture_motion=entry.options.get(CONF_CAPTURE_MOTION, False),
+        history_fallback_seconds=entry.options.get(
+            CONF_HISTORY_FALLBACK_SECONDS, DEFAULT_HISTORY_FALLBACK_SECONDS
+        ),
         profile=entry.options.get(CONF_PROFILE) or None,
         processor=PROCESSORS.get(entry.options.get(CONF_SESSION_PROCESSOR, "summary_only")),
     )

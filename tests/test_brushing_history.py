@@ -37,6 +37,117 @@ def test_score_boundaries(duration, target, normal, low, high, expected):
     assert (result["lower"], result["upper"]) == expected
 
 
+def test_missing_targets_upgrade_existing_sessions_and_preserve_brush_targets():
+    async def exercise():
+        async with fixtures._brush() as h:
+            c = h.c
+            start = h.clock.utcnow().isoformat()
+            broadcast = pressure_summary(
+                150, "advertisement", high=14.5, reason="no_three_state_pressure"
+            )
+            direct = pressure_summary(90, "direct_brush", high=0, low=0, normal=90)
+            rows = []
+            for name, duration, pressure, target, source in (
+                ("broadcast", 150, broadcast, None, None),
+                ("direct", 90, direct, None, None),
+                ("measured", 90, direct, 180, "FF26"),
+            ):
+                rows.append(dict(
+                    id=name, start=start, duration_seconds=duration, pressure=pressure,
+                    target_duration_seconds=target, target_source=source,
+                    analysis={"status": "unavailable", "reason": "no_motion"},
+                    score=score(duration, target, pressure), revision=len(rows) + 1,
+                ))
+            await c._store.async_save({
+                "history_since": start, "session_records": [[123, 34, 0]],
+                "history": {"schema_version": 1, "revision": 3, "sessions": rows},
+            })
+            await c.async_initialize_history()
+            assert c.data["history_revision"] == 5
+            assert c.data["target_duration"] is None
+            assert c.data["last_session_target_duration"] is None
+            by_id = c.history.rows
+            assert by_id["measured"] == rows[2]
+            assert by_id["direct"]["target_duration_seconds"] == 120
+            assert by_id["direct"]["score"]["lower"] == 75
+            assert by_id["broadcast"]["target_source"] == "fallback"
+            assert by_id["broadcast"]["pressure"] == broadcast
+            assert by_id["broadcast"]["score"]["reason"] == "no_three_state_pressure"
+            assert by_id["broadcast"]["score"]["lower"] is None
+            saved = await c._store.async_load()
+            assert saved["session_records"] == [[123, 34, 0]]
+            assert saved["history"] == c.history.snapshot()
+
+            other = fixtures.coordinator.OralBLiveCoordinator(
+                h.hass, c.address, "test", const.CONNECTION_MODE_LIVE,
+                history_fallback_seconds=150,
+            )
+            other._store = c._store
+            await other.async_initialize_history()
+            assert other.history.rows["measured"] == rows[2]
+            assert other.history.rows["broadcast"]["target_duration_seconds"] == 150
+            assert other.history.rows["direct"]["score"]["lower"] == 60
+            assert other.history.revision == 7
+            other.history.apply_fallback_targets()
+            assert other.history.revision == 7
+    asyncio.run(exercise())
+
+
+def test_missing_target_replaced_by_measured_target_on_same_session():
+    history = SessionHistory(150)
+    row = history.save(
+        "one", start="2026-12-20T07:22:00+00:00", duration_seconds=90,
+        pressure=pressure_summary(90, "direct_brush", high=0, low=0, normal=90),
+        target_duration_seconds=None, target_source=None, analysis={},
+    )
+    assert row["target_source"] == "fallback"
+    assert row["score"]["lower"] == 60
+    measured = history.save("one", target_duration_seconds=120, target_source="FF29")
+    assert measured["target_source"] == "FF29"
+    assert measured["score"]["lower"] == 75
+    assert history.save("one", target_duration_seconds=None, target_source=None) == measured
+    assert len(history.rows) == 1
+
+
+def test_history_target_options_schema():
+    async def exercise():
+        flow = config_flow.OralBLiveOptionsFlow()
+        with patch.object(type(flow), "config_entry", SimpleNamespace(options={})):
+            form = await flow.async_step_init()
+        schema = form["data_schema"]
+        field = const.CONF_HISTORY_FALLBACK_SECONDS
+        assert schema({})[field] == 120
+        assert schema({field: "150"})[field] == 150
+        for invalid in (0, -1, const.MAX_SESSION_SECONDS + 1):
+            with pytest.raises(config_flow.vol.Invalid):
+                schema({field: invalid})
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("issue", ["no_connectable_path", "connection_failed", "setup_failed"])
+def test_direct_mode_broadcast_history_reports_connection_problem(issue):
+    async def exercise():
+        async with fixtures._brush() as h:
+            await h.c.async_initialize_history()
+            h.c.mode = const.CONNECTION_MODE_LIVE
+            connectable = issue != "no_connectable_path"
+            if issue == "connection_failed":
+                h.connection_error = fixtures.coordinator.BleakError("Connection refused")
+            elif issue == "setup_failed":
+                h.client.start_notify.side_effect = fixtures.coordinator.BleakError("Rejected")
+            await h._feed(3, 0, connectable=connectable)
+            await h._advance(10)
+            await h._feed(9, 10, connectable=connectable)
+            await h._advance(21)
+            row, = h.c.history.query(1)["sessions"]
+            assert row["pressure"]["source"] == "advertisement"
+            assert row["pressure"]["direct_issue"] == issue
+            assert row["target_source"] == "fallback"
+            assert row["target_duration_seconds"] == 120
+            assert row["score"]["reason"] == "no_three_state_pressure"
+    asyncio.run(exercise())
+
+
 def test_reload_then_older_retained_correction_updates_only_that_row():
     async def exercise():
         async with fixtures._brush() as h:
@@ -152,6 +263,8 @@ def test_direct_full_rate_capture_and_coalesced_publication():
             notify(const.CHAR_STATE, [9, 0])
             await h._advance(21)
             row, = c.history.query(10)["sessions"]
+            assert row["target_source"] == "FF26"
+            assert row["target_duration_seconds"] == 10
             assert row["score"]["lower"] == 90
             assert row["score"]["provisional"] is False
             assert row["pressure"]["low_seconds"] == 1

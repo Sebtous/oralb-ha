@@ -285,7 +285,12 @@ Start with a **time and pressure** score. Display the underlying seconds and
 keep estimated location separate. This is a configurable routine measure.
 It cannot establish teeth cleanliness or whether each tooth was reached.
 
-Let `D` be active seconds, `T` the configured target, `N` confirmed normal
+Use the target reported for the session when available. Otherwise use the
+per-brush fallback, initially 120 seconds, and label it in the card. Apply
+this to existing history too. Recalculate fallback rows when the option
+changes. A later brush-reported target takes priority.
+
+Let `D` be active seconds, `T` the effective target, `N` confirmed normal
 pressure seconds and `U` seconds with unknown pressure. For positive, valid
 `D` and `T`, use the following proposed version 1.
 

@@ -22,11 +22,13 @@
         "description": "Choose whether Home Assistant should cooperate with the charger/app or own the brush connection directly. A paired iO Sense is discovered and matched automatically.",
         "data": {
           "connection_mode": "Connection mode",
+          "history_fallback_seconds": "History fallback target (seconds)",
           "capture_motion": "Capture raw motion and pressure in direct mode",
           "session_processor": "Session processor",
           "profile": "Brush owner (optional)"
         },
         "data_description": {
+          "history_fallback_seconds": "Use this target for existing and new sessions when the brush supplied none. Changing it recalculates those scores. The brush and live target sensor are unchanged.",
           "capture_motion": "Keep the latest session in memory for 15 minutes for diagnostic export. Region estimation is unavailable.",
           "profile": "Applies to new sessions. Leave empty for a shared handle."
         }

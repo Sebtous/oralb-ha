@@ -76,6 +76,7 @@ from .const import (
     DATA_SOURCE_CHARGER,
     DATA_SOURCE_DIRECT,
     DATA_SOURCE_SESSION,
+    DEFAULT_HISTORY_FALLBACK_SECONDS,
     DOMAIN,
     MAX_SESSION_SECONDS,
     MENU_EXPIRY_SECONDS,
@@ -204,13 +205,14 @@ class OralBLiveCoordinator:
     def __init__(
         self, hass: HomeAssistant, address: str, name: str, mode: str, *,
         capture_motion: bool = False, profile: str | None = None,
+        history_fallback_seconds: int = DEFAULT_HISTORY_FALLBACK_SECONDS,
         processor: SessionProcessor | None = None,
     ) -> None:
         self.hass = hass
         self.address = address
         self.name = name
         self.mode = mode
-        self.history = SessionHistory()
+        self.history = SessionHistory(history_fallback_seconds)
         self.profile = profile
         self.capture_motion = capture_motion and mode == CONNECTION_MODE_LIVE
         self.processor = processor or PROCESSORS["summary_only"]
@@ -1059,6 +1061,8 @@ class OralBLiveCoordinator:
                 self.hass, self.address, connectable=True
             )
             if ble_device is None:
+                if self._session_active:
+                    self._capture.direct_issue = "no_connectable_path"
                 _LOGGER.debug("%s: no connectable path available", self.name)
                 return
             try:
@@ -1068,7 +1072,8 @@ class OralBLiveCoordinator:
                     max_attempts=CONNECT_RETRIES,
                 )
             except (BleakError, TimeoutError) as err:
-                # The single slot is taken (charger or phone app).
+                if self._session_active:
+                    self._capture.direct_issue = "connection_failed"
                 _LOGGER.debug(
                     "%s: could not win connection (%s); staying passive",
                     self.name,
@@ -1090,6 +1095,8 @@ class OralBLiveCoordinator:
                 await self._async_disconnect()
                 raise
             except (BleakError, TimeoutError) as err:
+                if self._session_active:
+                    self._capture.direct_issue = "setup_failed"
                 _LOGGER.debug("%s: setup after connect failed: %s", self.name, err)
                 await self._async_disconnect()
                 return
@@ -2241,8 +2248,10 @@ class OralBLiveCoordinator:
     async def async_initialize_history(self) -> None:
         """Load both summaries and replay guards before registering Bluetooth."""
         await self._async_load_session_records()
-        if self._history_since is None:
-            self._history_since = dt_util.utcnow()
+        previous_revision = self.history.revision
+        self.history.apply_fallback_targets()
+        if self._history_since is None or self.history.revision != previous_revision:
+            self._history_since = self._history_since or dt_util.utcnow()
             await self._async_save_session_records()
         self._history_ready = True
         self._saved_revision = self.history.revision
