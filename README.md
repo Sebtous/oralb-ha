@@ -34,6 +34,7 @@ the Oral-B cloud.
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Cards and automations](#cards-and-automations)
+  - [Oral-B Live card](#oral-b-live-card)
   - [Brushing History](#brushing-history)
 - [Requirements](#requirements)
 - [Protocol reference](#protocol-reference)
@@ -550,12 +551,22 @@ Bluetooth adapter or proxy.
 
 ## Cards and automations
 
+### Oral-B Live card
+
+The [standalone Oral-B Live card](oralb-live-card/README.md) shows a battery
+gauge, start prompt, count-up timer, pressure indicator and 30-second recap.
+It follows Home Assistant's language (English or Dutch) and theme. The teeth
+show timed pacer prompts in your chosen order. The card uses the same
+confirmed history record as Brushing History for its score. Install the
+[JavaScript module](oralb-live-card/oralb-live-card.js) separately from the
+integration. It works independently of the other cards.
+
 ### Brushing History
 
 The [standalone Brushing History card](brushing-history-card/README.md)
 shows the last N completed sessions, their active duration, pressure breakdown
-and a time and pressure score. Install the card separately alongside Toothbrush
-Card. The integration records new sessions even without the card. It keeps
+and a time and pressure score. You can use it alongside either live card.
+The integration records new sessions even without the card. It keeps
 100 summaries per brush locally and starts with an empty list. There is no
 Recorder import.
 

@@ -1,7 +1,8 @@
 # Brushing History
 
 A standalone Lovelace card for the [Oral-B Live integration in this fork](../README.md).
-Keep Toothbrush Card for the live timer. Brushing History reads completed
+Use the [Oral-B Live card](../oralb-live-card/README.md) or Toothbrush Card
+for the live timer. Brushing History reads completed
 sessions from Home Assistant, including when the toothbrush is asleep.
 
 ## Install on Home Assistant OS
