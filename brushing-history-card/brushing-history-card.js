@@ -126,11 +126,12 @@ function liveWarning(row) {
   let detail = "HA received live data, but too few usable pressure readings for a reliable score.";
   const missing = row.pressure.unknown_seconds;
   const duration = row.duration_seconds;
+  const minimum = row.score.min_pressure_coverage ?? 95;
   if (reason === "incomplete_pressure" && Number.isFinite(missing) && duration > 0 &&
-      missing > duration * .05 && missing <= duration) {
+      Number.isInteger(minimum) && missing > 0 && missing <= duration) {
     const coverage = Number((100 * (duration - missing) / duration).toFixed(1));
-    const measured = coverage === 95 ? "just under 95%" : coverage + "%";
-    detail = `Pressure coverage was ${measured}. Scoring requires at least 95%.`;
+    const measured = coverage === minimum ? `just under ${minimum}%` : coverage + "%";
+    detail = `Pressure coverage was ${measured}. Scoring requires at least ${minimum}%.`;
   }
   return {label:"Insufficient live data", detail};
 }
@@ -165,14 +166,16 @@ function badge(score) {
     return {markup:'<span class="bh-score bh-missing">—</span>', label:"Score unavailable",
       note:REASONS[score?.reason] || "Score unavailable"};
   }
+  const status = provisional ? "Provisional" : score.estimated ? "Estimated" : "";
   const text = String(value);
   const depth = value <= 50 ? 36 - value * .23 : 24.5 - Math.min(5,(value - 50)*.25);
   const style = `--h:${gradientHue(value)};--depth:${depth}%`;
   return {
-    markup:`<span class="bh-score bh-colour" style="${style}">${text}${provisional ? "<small>Provisional</small>" : ""}</span>`,
-    label:(provisional ? "Provisional score " : "Score ") + text + " out of 100",
+    markup:`<span class="bh-score bh-colour" style="${style}">${text}${status ? `<small>${status}</small>` : ""}</span>`,
+    label:(status ? status + " score " : "Score ") + text + " out of 100",
     note:`<strong class="bh-colour" style="${style}">${text}<small> / 100</small></strong>
       <span>Time and pressure only
+      ${score.estimated ? "<br>Missing time estimated from measured pressure" : ""}
       ${provisional ? "<br>Provisional · protocol 9 saved summary" : ""}</span>`,
   };
 }

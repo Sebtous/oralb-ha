@@ -8,20 +8,24 @@ from math import isfinite
 from typing import Any
 from uuid import uuid4
 
-from .const import DEFAULT_HISTORY_FALLBACK_SECONDS
+from .const import DEFAULT_HISTORY_FALLBACK_SECONDS, DEFAULT_MIN_PRESSURE_COVERAGE
 
 HISTORY_LIMIT = 100
 SCHEMA_VERSION = 1
-SCORE_VERSION = 2
+SCORE_VERSION = 3
 RecordKey = tuple[int, int, int]
 
 
-def score(duration: int, target: int | None, pressure: dict) -> dict:
+def score(
+    duration: int, target: int | None, pressure: dict,
+    min_pressure_coverage: int = DEFAULT_MIN_PRESSURE_COVERAGE,
+) -> dict:
     """Score target completion times the observed normal-pressure fraction."""
     result = {
         "version": SCORE_VERSION, "value": None, "main_loss": None, "reason": None,
         # Older installed cards read these fields. Both always mean the same score.
         "lower": None, "upper": None,
+        "min_pressure_coverage": min_pressure_coverage,
         "provisional": pressure.get("provisional", False),
     }
     if type(target) is not int or target < 1:
@@ -38,9 +42,9 @@ def score(duration: int, target: int | None, pressure: dict) -> dict:
     # Each of the four times is independently rounded to a millisecond.
     if normal > observed or abs(normal + high + low - observed) > 2:
         return {**result, "reason": "invalid_pressure"}
-    if duration <= 0 or missing * 20 > duration * 1000:
+    if observed <= 0 or observed * 100 < duration * 1000 * min_pressure_coverage:
         return {**result, "reason": "incomplete_pressure"}
-    # Project the measured ratio over small gaps without changing the saved
+    # Project the measured ratio over gaps without changing the saved
     # pressure times. Round only the final score, with ties rounded up.
     denominator = max(duration, target) * observed
     value = (200 * normal * duration + denominator) // (2 * denominator)
@@ -53,6 +57,7 @@ def score(duration: int, target: int | None, pressure: dict) -> dict:
     }
     return {
         **result, "value": value, "lower": value, "upper": value,
+        "estimated": missing > 0,
         "main_loss": max(losses, key=losses.get) if value < 100 else None,
     }
 
@@ -110,7 +115,11 @@ def unavailable(reason: str) -> dict:
 class SessionHistory:
     """One immutable-by-replacement row per logical session, newest first."""
 
-    def __init__(self, fallback_seconds: int = DEFAULT_HISTORY_FALLBACK_SECONDS) -> None:
+    def __init__(
+        self, fallback_seconds: int = DEFAULT_HISTORY_FALLBACK_SECONDS,
+        min_pressure_coverage: int = DEFAULT_MIN_PRESSURE_COVERAGE,
+    ) -> None:
+        self.min_pressure_coverage = min_pressure_coverage
         self.fallback_seconds = fallback_seconds
         self.revision = 0
         self.rows: dict[str, dict[str, Any]] = {}
@@ -181,10 +190,11 @@ class SessionHistory:
         )
 
     def refresh_scores(self) -> None:
-        """Upgrade old scores and apply option changes only to unmeasured targets."""
+        """Apply updated scoring options without replacing brush targets."""
         for row in list(self.rows.values()):
             if (
                 row["score"].get("version") != SCORE_VERSION
+                or row["score"].get("min_pressure_coverage") != self.min_pressure_coverage
                 or not row.get("target_duration_seconds")
                 or row.get("target_source") == "fallback"
             ):
@@ -201,7 +211,10 @@ class SessionHistory:
         if not row.get("target_duration_seconds") or row.get("target_source") == "fallback":
             row["target_duration_seconds"] = self.fallback_seconds
             row["target_source"] = "fallback"
-        row["score"] = score(row["duration_seconds"], row.get("target_duration_seconds"), row["pressure"])
+        row["score"] = score(
+            row["duration_seconds"], row.get("target_duration_seconds"),
+            row["pressure"], self.min_pressure_coverage,
+        )
         if self.rows.get(session_id) == row:
             return row
         self.revision += 1

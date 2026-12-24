@@ -87,8 +87,11 @@ rssi_threshold: -80
   is asleep, unreachable or only has a retained state. Press the on/off
   button to wake it.
 - **Bluetooth warning** appears at the top right in Home Assistant direct
-  mode when the awake brush is broadcasting and the live link is down.
-  This includes charging while awake. It tracks the current connection
+  mode when the brush is awake and the direct link is down, even if the
+  last reading came from a direct connection. During brushing it also
+  warns when the integration reports `live_pressure_stale` on a connected
+  brush. The warning takes priority over weak signal and clears when
+  pressure returns. It tracks the current connection
   even on the pause and recap screens. Retained states, sleep and
   charger/app-compatible mode suppress the warning.
 - **Antenna warning** appears instead when the direct link is active and
@@ -121,6 +124,9 @@ rssi_threshold: -80
   The card reads the confirmed result from `oralb_live.get_sessions`.
   It shows the same duration, single score and provisional status as
   [Brushing History](../brushing-history-card/README.md#reading-the-card).
+  **Estimated** means the score projects the measured pressure ratio over
+  gaps. Adjust **Minimum pressure coverage for a score (%)** in the brush's
+  integration options. The default is 95%.
   The integration may score a session using its history fallback even when
   the live target was unknown. Below the confetti threshold, one tip highlights
   the largest loss from duration, high pressure or low pressure. At the

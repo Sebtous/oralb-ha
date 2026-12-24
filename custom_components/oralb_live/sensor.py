@@ -894,6 +894,7 @@ class OralBLiveSensor(RestoreSensor):
                     )
             self._attr_extra_state_attributes = {
                 "live_connection": data.get("live"),
+                "live_pressure_stale": data.get("live_pressure_stale"),
                 "connection_mode": data.get("connection_mode"),
                 "data_source": data.get("data_source"),
                 "charger_address": data.get("charger_address"),

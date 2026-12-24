@@ -260,6 +260,9 @@ const EN = {
   invalid: "Choose 4 or 6 sectors, use each sector once and set a threshold from 0 to 100.",
   charging: "Charging", target: "Target time", start: "Start brushing", paused: "Paused",
   unavailable: "Unavailable", wake: "The brush may be asleep. Press the on/off button to wake it.",
+  disconnected: "Direct Bluetooth connection lost. Waiting for live data.",
+  stalled: "Bluetooth is connected, but live pressure readings have stopped.",
+  estimated: "Estimated",
   broadcast: "No direct connection. Only Bluetooth broadcasts are available.",
   weakSignal: rssi => `Weak signal on the last Bluetooth broadcast (${rssi} dBm). Direct connection active.`,
   signalThreshold: "Weak signal at or below", signalHint: "Uses Bluetooth broadcasts from the last 30 seconds.",
@@ -283,6 +286,9 @@ const NL = {
   invalid: "Kies 4 of 6 sectoren, gebruik elke sector één keer en kies een drempel van 0 tot 100.",
   charging: "Opladen", target: "Poetsdoel", start: "Begin met poetsen", paused: "Gepauzeerd",
   unavailable: "Niet beschikbaar", wake: "De borstel staat mogelijk in de slaapstand. Druk op de aan-uitknop om hem te activeren.",
+  disconnected: "Directe Bluetooth-verbinding verbroken. Wachten op livegegevens.",
+  stalled: "Bluetooth is verbonden, maar er komen geen drukmetingen meer binnen.",
+  estimated: "Geschat",
   broadcast: "Geen directe verbinding. Alleen Bluetooth-uitzendingen beschikbaar.",
   weakSignal: rssi => `Zwak signaal bij de laatste Bluetooth-uitzending (${rssi} dBm). Directe verbinding actief.`,
   signalThreshold: "Zwak signaal bij of onder", signalHint: "Gebruikt Bluetooth-uitzendingen van de laatste 30 seconden.",
@@ -361,7 +367,9 @@ function readings(hass, ids) {
   const direct = expectLive && attrs.live_connection === true && attrs.data_source === "direct_brush";
   return {
     state, assumed,
-    broadcastOnly: expectLive && attrs.live_connection === false && attrs.data_source === "advertisement",
+    disconnected: expectLive && attrs.live_connection === false,
+    broadcastOnly: attrs.data_source === "advertisement",
+    stalled: direct && state === "running" && attrs.live_pressure_stale === true,
     rssi: direct ? numeric(attrs.rssi) : null,
     rssiReadAt: direct && typeof attrs.rssi_read_at === "string" ? Date.parse(attrs.rssi_read_at) : null,
     time: seconds(entity("brushing_time") || entity("time")),
@@ -548,7 +556,7 @@ function scoreInfo(row, tr, threshold) {
   if (Number.isInteger(value) && value >= 0 && value <= 100 && !reason) {
     return {
       value, label:String(value), confirmed:provisional === false,
-      note:provisional ? tr.provisional : "",
+      note:provisional ? tr.provisional : row.score.estimated ? tr.estimated : "",
       tip:value < threshold ? improvement(row, tr) : "",
     };
   }
@@ -885,11 +893,12 @@ class OralBLiveCard extends HTMLElement {
     // Use current connectivity even on a frozen pause or a historical recap.
     // Updating the overlay alone preserves the timer, pulse and confetti.
     clearTimeout(this.signalExpiry);
-    const {broadcastOnly, rssi, rssiReadAt} = this.data;
+    const {disconnected, broadcastOnly, stalled, rssi, rssiReadAt} = this.data;
     const age = Date.now() - rssiReadAt;
     const weak = Number.isInteger(rssi) && rssi >= -127 && rssi <= this.config.rssi_threshold &&
       Number.isFinite(rssiReadAt) && age >= 0 && age < RSSI_MAX_AGE_MS;
-    const message = broadcastOnly ? this.tr.broadcast : weak ? this.tr.weakSignal(rssi) : null;
+    const message = disconnected ? (broadcastOnly ? this.tr.broadcast : this.tr.disconnected)
+      : stalled ? this.tr.stalled : weak ? this.tr.weakSignal(rssi) : null;
     const warning = this.stage.querySelector(".bb-connection");
     if (!message || !this.config.device_id) {
       warning?.remove();
@@ -897,7 +906,7 @@ class OralBLiveCard extends HTMLElement {
     }
     if (warning?.title !== message) {
       warning?.remove();
-      this.stage.insertAdjacentHTML("beforeend", connectionWarning(message, broadcastOnly));
+      this.stage.insertAdjacentHTML("beforeend", connectionWarning(message, disconnected || stalled));
     }
     if (weak) {
       // Other HA updates and screen changes must never extend the reading's lifetime.

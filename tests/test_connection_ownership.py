@@ -28,6 +28,7 @@ async def direct_callback(h, client, uuid):
     client.start_notify = subscribe
     h.c._client = client
     await h.c._async_subscribe(client)
+    await h.c._async_subscribe(client, optional=True)
     return subscriptions[uuid]
 
 

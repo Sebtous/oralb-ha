@@ -77,6 +77,12 @@ from .const import (
     DATA_SOURCE_DIRECT,
     DATA_SOURCE_SESSION,
     DEFAULT_HISTORY_FALLBACK_SECONDS,
+    DEFAULT_MIN_PRESSURE_COVERAGE,
+    DIRECT_CHECK_SECONDS,
+    DIRECT_CONNECT_TIMEOUT_SECONDS,
+    DIRECT_PRESSURE_TIMEOUT_SECONDS,
+    DIRECT_SILENCE_SECONDS,
+    DIRECT_WAKE_WINDOW_SECONDS,
     DOMAIN,
     MAX_SESSION_SECONDS,
     MENU_EXPIRY_SECONDS,
@@ -206,13 +212,14 @@ class OralBLiveCoordinator:
         self, hass: HomeAssistant, address: str, name: str, mode: str, *,
         capture_motion: bool = False, profile: str | None = None,
         history_fallback_seconds: int = DEFAULT_HISTORY_FALLBACK_SECONDS,
+        min_pressure_coverage: int = DEFAULT_MIN_PRESSURE_COVERAGE,
         processor: SessionProcessor | None = None,
     ) -> None:
         self.hass = hass
         self.address = address
         self.name = name
         self.mode = mode
-        self.history = SessionHistory(history_fallback_seconds)
+        self.history = SessionHistory(history_fallback_seconds, min_pressure_coverage)
         self.profile = profile
         self.capture_motion = capture_motion and mode == CONNECTION_MODE_LIVE
         self.processor = processor or PROCESSORS["summary_only"]
@@ -275,6 +282,7 @@ class OralBLiveCoordinator:
             "rssi_read_at": None,
             "live": False,
             "connection_mode": mode,
+            "live_pressure_stale": False,
             "data_source": DATA_SOURCE_ADVERTISEMENT,
             "charger_address": None,
             "charger_bridge_latency_ms": None,
@@ -323,7 +331,9 @@ class OralBLiveCoordinator:
         self._client: BleakClientWithServiceCache | None = None
         self._direct_state_seen = False
         self._direct_notification_versions: dict[str, int] = {}
-        self._watchdog_task: asyncio.Task | None = None
+        self._last_direct_attempt = 0.0
+        self._pressure_expected_since: float | None = None
+        self._silence_retried = False
         self._client_cleanup = ClientCleanup(self.hass)
         self._connect_lock = asyncio.Lock()
         self._connect_task: asyncio.Task | None = None
@@ -444,6 +454,7 @@ class OralBLiveCoordinator:
     def async_start(self) -> None:
         """Register passive advertisement listeners."""
         self._sync_started_at = time.monotonic()
+        self._last_direct_attempt = self._sync_started_at
         # Registration synchronously replays cached packets in Home Assistant.
         self._registering_bluetooth = True
         try:
@@ -571,7 +582,8 @@ class OralBLiveCoordinator:
         # monotonic timestamp, and keep the RSSI and its sample time together.
         sample = getattr(service_info, "time", None)
         now = time.monotonic()
-        if isinstance(sample, (int, float)) and 0 < sample <= now:
+        dated = isinstance(sample, (int, float))
+        if dated and 0 < sample <= now:
             if self._rssi_sample is None or sample > self._rssi_sample:
                 self._rssi_sample = sample
                 self.data["rssi"] = service_info.rssi
@@ -584,7 +596,7 @@ class OralBLiveCoordinator:
             payload[ADV_IDX_PROTOCOL],
             payload[ADV_IDX_FIRMWARE],
         )
-        if not isinstance(sample, (int, float)):
+        if not dated:
             sample = now
         state_raw = payload[ADV_IDX_STATE]
         if self._dock_sample is not None and sample < self._dock_sample:
@@ -599,6 +611,23 @@ class OralBLiveCoordinator:
         if self._expired_menu_sample is not None and sample < self._expired_menu_sample:
             self._push()
             return
+        # A single-slot handle advertising again after GATT silence can
+        # expose a lost link before the backend reports the disconnect.
+        if (
+            self.mode == CONNECTION_MODE_LIVE and track_session
+            and self._client is not None and self.data["live"]
+            and state_raw in AWAKE_STATES
+            and dated and sample == self._rssi_sample
+            and 0 <= now - sample <= DIRECT_WAKE_WINDOW_SECONDS
+            and sample > self._last_activity
+            and (
+                sample - self._last_activity >= DIRECT_SILENCE_SECONDS
+                or self.data["state_raw"] in RELEASE_STATES
+                or not self._client.is_connected
+            )
+        ):
+            _LOGGER.debug("%s: brush advertising again after direct silence", self.name)
+            self._detach_direct_client()
         # A provisional pre_run can outlive pickup, docking or the first motor
         # frame. Only a confirmed owner supersedes fresh handle evidence.
         if self._direct_state_seen or self.data["live"] or (
@@ -1053,6 +1082,7 @@ class OralBLiveCoordinator:
             return
         if self._connect_task and not self._connect_task.done():
             return
+        self._last_direct_attempt = time.monotonic()
         self._connect_task = self.hass.async_create_task(self._async_connect())
 
     def _owns_client(self, client: BleakClientWithServiceCache | None) -> bool:
@@ -1078,11 +1108,14 @@ class OralBLiveCoordinator:
                 _LOGGER.debug("%s: no connectable path available", self.name)
                 return
             try:
-                client = await self._async_establish_brush_connection(
-                    ble_device,
-                    disconnected_callback=self._on_disconnect,
-                    max_attempts=CONNECT_RETRIES,
-                )
+                # Bound retries on a stale proxy route. The next attempt
+                # resolves the device again, including any newly seen path.
+                async with asyncio.timeout(DIRECT_CONNECT_TIMEOUT_SECONDS):
+                    client = await self._async_establish_brush_connection(
+                        ble_device,
+                        disconnected_callback=self._on_disconnect,
+                        max_attempts=CONNECT_RETRIES,
+                    )
             except (BleakError, TimeoutError) as err:
                 if self._session_active:
                     self._capture.direct_issue = "connection_failed"
@@ -1101,8 +1134,7 @@ class OralBLiveCoordinator:
             self._direct_notification_versions.clear()
             self._last_activity = time.monotonic()
             try:
-                await self._async_subscribe(client)
-                await self._async_initial_reads(client)
+                await self._async_start_direct(client)
             except asyncio.CancelledError:
                 await self._async_disconnect()
                 raise
@@ -1116,33 +1148,52 @@ class OralBLiveCoordinator:
                 if self._client is client:
                     await self._async_disconnect()
                 return
-            self._direct_available = True
-            self.data["live"] = True
-            self.data["data_source"] = DATA_SOURCE_DIRECT
             self._push()
-            _LOGGER.debug("%s: live notifications active", self.name)
-            self._watchdog()
 
-    async def _async_subscribe(self, client: BleakClientWithServiceCache) -> None:
+    async def _async_start_direct(self, client: BleakClientWithServiceCache) -> None:
+        """Publish the direct link as soon as the essential stream is ready."""
+        await self._async_subscribe(client)
+        if not self._owns_client(client):
+            return
+        # The motor may have started before FF04 subscription. Read
+        # it before optional setup and never supersede a notification.
+        if not self._direct_state_seen:
+            state = await self._async_sync_read(client, CHAR_STATE, "state")
+            if (
+                self._owns_client(client) and not self._direct_state_seen
+                and state and state[0] in AWAKE_STATES | RELEASE_STATES
+            ):
+                self._apply_direct_state(state[0])
+        if not self._owns_client(client):
+            return
+        self._last_activity = time.monotonic()
+        self._direct_available = True
+        self.data["live"] = True
+        self.data["data_source"] = DATA_SOURCE_DIRECT
+        self._push()
+        _LOGGER.debug("%s: live notifications active", self.name)
+        await self._async_subscribe(client, optional=True)
+        await self._async_initial_reads(client)
+
+    async def _async_subscribe(
+        self, client: BleakClientWithServiceCache, *, optional: bool = False
+    ) -> None:
         def receive(char: BleakGATTCharacteristic, payload: bytearray) -> None:
             if self._owns_client(client):
                 self._on_notify(char, payload)
 
-        for char_uuid in NOTIFY_CHARS:
-            if not self._owns_client(client):
-                return
-            async with asyncio.timeout(BLE_NOTIFY_TIMEOUT_SECONDS):
-                await client.start_notify(char_uuid, receive)
-        optional = OPTIONAL_NOTIFY_CHARS
-        if self.capture_motion:
-            optional = (CHAR_SENSOR_DATA, *optional)
-        for char_uuid in optional:
+        chars = OPTIONAL_NOTIFY_CHARS if optional else NOTIFY_CHARS
+        if optional and self.capture_motion:
+            chars = (CHAR_SENSOR_DATA, *chars)
+        for char_uuid in chars:
             if not self._owns_client(client):
                 return
             try:
                 async with asyncio.timeout(BLE_NOTIFY_TIMEOUT_SECONDS):
                     await client.start_notify(char_uuid, receive)
             except (BleakError, TimeoutError) as err:
+                if not optional:
+                    raise
                 _LOGGER.debug(
                     "%s: optional notification %s unavailable: %s",
                     self.name,
@@ -1188,13 +1239,24 @@ class OralBLiveCoordinator:
         if brushing_time is not None and len(brushing_time) >= 2:
             self.data["time"] = _decode_time(brushing_time[0], brushing_time[1])
 
+    def _apply_direct_state(self, raw: int) -> None:
+        self._direct_state_seen = True
+        self.data["data_source"] = DATA_SOURCE_DIRECT
+        self._apply_state(raw)
+        if self._session_active and self._last_motor_sample_at is None:
+            self._last_motor_sample_at = time.monotonic()
+        if raw in RELEASE_STATES:
+            self._schedule_release()
+        elif raw in AWAKE_STATES:
+            self._cancel_direct_task("_disconnect_task")
+
     def _on_notify(self, char: BleakGATTCharacteristic, payload: bytearray) -> None:
         uuid = str(char.uuid)
+        self._last_activity = time.monotonic()
         if uuid == CHAR_SENSOR_DATA:
             if self.capture_motion and self._session_active:
-                self._capture.append(time.monotonic(), "FF0D", payload)
+                self._capture.append(self._last_activity, "FF0D", payload)
             return
-        self._last_activity = time.monotonic()
         if (
             payload
             and uuid != CHAR_STATUS_BLOB
@@ -1220,15 +1282,7 @@ class OralBLiveCoordinator:
             self._track_session_time(self.data["time"], confirm_session=True)
             self._update_pacer_progress()
         elif uuid == CHAR_STATE and payload:
-            self._direct_state_seen = True
-            self.data["data_source"] = DATA_SOURCE_DIRECT
-            self._apply_state(payload[0])
-            if self._session_active and self._last_motor_sample_at is None:
-                self._last_motor_sample_at = self._last_activity
-            if payload[0] in RELEASE_STATES:
-                self._schedule_release()
-            elif payload[0] in AWAKE_STATES:
-                self._cancel_direct_task("_disconnect_task")
+            self._apply_direct_state(payload[0])
         elif uuid == CHAR_MODE and payload:
             self._apply_mode(payload[0])
         elif uuid == CHAR_SECTOR and payload:
@@ -3341,6 +3395,7 @@ class OralBLiveCoordinator:
         else:
             self._invalidate_session_display_face_capture(advance_generation=True)
         self._session_active = True
+        self._silence_retried = False
         self._session_confirmed = confirmed
         self._last_motor_sample_at = None
         self._gap_reset_baseline = None
@@ -4124,6 +4179,9 @@ class OralBLiveCoordinator:
             at = time.monotonic()
             self._capture.observe(at, self.data["pressure"], self.data["pressure_source"])
             if self.data["pressure_source"] == DATA_SOURCE_DIRECT:
+                if pressure_state_raw in PRESSURE_STATES:
+                    self._pressure_expected_since = at
+                    self.data["live_pressure_stale"] = False
                 self._capture.append(at, "FF0B", raw)
         self._track_session_pressure(self.data["pressure"], self.data["pressure_force"])
 
@@ -4152,42 +4210,78 @@ class OralBLiveCoordinator:
         self.data["motor_target_raw"] = None
 
     # ------------------------------------------------------------- teardown
+    def _check_direct_connection(self) -> None:
+        """Recover missed disconnects and deduplicated wakeups in direct mode."""
+        now = time.monotonic()
+        if self._client is not None and not self._client.is_connected:
+            self._handle_client_disconnect(self._client)
+            return
+        if self._client is not None:
+            if not self.data["live"]:
+                return
+            if (
+                self._pressure_expected_since is not None
+                and now - self._pressure_expected_since >= DIRECT_PRESSURE_TIMEOUT_SECONDS
+                and not self.data["live_pressure_stale"]
+            ):
+                self.data["live_pressure_stale"] = True
+                self._clear_pressure()
+                self._push()
+            silence = now - self._last_activity
+            if silence < DIRECT_SILENCE_SECONDS:
+                return
+            # A working timer with missing pressure still carries useful
+            # session data. Only rebuild for total silence, once per run.
+            if self._session_active and not self._silence_retried:
+                self._silence_retried = True
+                _LOGGER.debug("%s: direct notifications stopped during brushing", self.name)
+                self._handle_client_disconnect(self._client)
+                return
+            if silence > STALE_CONNECTION_SECONDS:
+                _LOGGER.debug("%s: connection stale, rebuilding", self.name)
+                self._handle_client_disconnect(self._client)
+                return
+
+        # HA may update scanner history without another callback for the
+        # same payload. Only replay a new, dated wake, never the setup cache.
+        info = bluetooth.async_last_service_info(self.hass, self.address, connectable=False)
+        if (
+            info is not None and isinstance(info.time, (int, float))
+            and self._sync_started_at is not None and info.time > self._sync_started_at
+            and info.time > self._last_activity
+            and (self._rssi_sample is None or info.time > self._rssi_sample)
+            and 0 <= now - info.time <= DIRECT_WAKE_WINDOW_SECONDS
+        ):
+            payload = info.manufacturer_data.get(ORALB_MANUFACTURER_ID)
+            # Unchanged dock/idle beacons should not turn into a permanent
+            # two-second connection retry loop.
+            if payload and len(payload) >= 11 and (
+                self._client is not None
+                or payload[ADV_IDX_STATE] != self.data["state_raw"]
+                or payload[ADV_IDX_STATE] in PASSIVE_SESSION_ACTIVE_STATES
+            ):
+                self._parse_advertisement(info)
+
+        if self._client is not None or self.data["state_raw"] in RELEASE_STATES:
+            return
+        # Retry promptly during pickup and brushing, including when a
+        # connectable scanner becomes available after a passive one.
+        recent_wake = (
+            self.data["state_raw"] in PASSIVE_SESSION_ACTIVE_STATES
+            and self._rssi_sample is not None and self._sync_started_at is not None
+            and (self._fresh_advertisement_seen or self._rssi_sample > self._sync_started_at)
+            and now - self._rssi_sample <= DIRECT_WAKE_WINDOW_SECONDS
+        )
+        interval = DIRECT_CHECK_SECONDS if recent_wake else RECONNECT_INTERVAL_SECONDS
+        if now - self._last_direct_attempt >= interval:
+            self._schedule_connect()
+
     async def _reconnect_loop(self) -> None:
-        """Live mode: keep trying to hold the connection.
-
-        The brush has a single connection slot and stops advertising
-        while any client holds it, so advertisement callbacks alone
-        cannot trigger reconnects. It also drops idle clients after
-        ~30 s of its own accord; _on_disconnect reconnects immediately
-        when that happens, and this loop is the backstop.
-        """
-        try:
-            while not self._stopping:
-                await asyncio.sleep(RECONNECT_INTERVAL_SECONDS)
-                if self._stopping:
-                    return
-                if self._client and self._client.is_connected:
-                    continue
-                if self.data.get("state_raw") in RELEASE_STATES:
-                    continue
-                self._schedule_connect()
-        except asyncio.CancelledError:
-            pass
-
-    def _watchdog(self) -> None:
-        client = self._client
-
-        async def _watch() -> None:
-            while self._owns_client(client):
-                await asyncio.sleep(30)
-                if not self._owns_client(client):
-                    return
-                if time.monotonic() - self._last_activity > STALE_CONNECTION_SECONDS:
-                    _LOGGER.debug("%s: connection stale, rebuilding", self.name)
-                    await self._async_disconnect()
-                    return
-
-        self._watchdog_task = self.hass.async_create_task(_watch())
+        """Check local state frequently without polling a sleeping brush."""
+        while not self._stopping:
+            await asyncio.sleep(DIRECT_CHECK_SECONDS)
+            if not self._stopping:
+                self._check_direct_connection()
 
     def _schedule_release(self) -> None:
         if self._disconnect_task and not self._disconnect_task.done():
@@ -4232,10 +4326,13 @@ class OralBLiveCoordinator:
             self._capture.interrupt(time.monotonic())
         self._cancel_session_display_face_read()
         self._cancel_direct_task("_disconnect_task")
-        self._cancel_direct_task("_watchdog_task")
+        if self.data.get("pressure_source") == DATA_SOURCE_DIRECT:
+            self._clear_pressure()
         self._direct_state_seen = False
         self._direct_available = False
         self.data["live"] = False
+        self.data["live_pressure_stale"] = False
+        self._pressure_expected_since = None
         if client is not None:
             self._client_cleanup.start(client)
 
@@ -4258,6 +4355,12 @@ class OralBLiveCoordinator:
             self.data["charger_bridge_latency_ms"] = self.charger.data.get(
                 "last_response_latency_ms"
             )
+        if self.mode == CONNECTION_MODE_LIVE:
+            if not self.data["live"] or not self._session_active:
+                self._pressure_expected_since = None
+                self.data["live_pressure_stale"] = False
+            elif self._pressure_expected_since is None:
+                self._pressure_expected_since = time.monotonic()
         # A timer or mode notification must not accidentally publish a new
         # high-frequency force value between the rate-limited pressure ticks.
         data = self.data

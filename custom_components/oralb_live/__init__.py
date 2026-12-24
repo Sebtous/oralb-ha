@@ -12,10 +12,12 @@ from .const import (
     CONF_CAPTURE_MOTION,
     CONF_CONNECTION_MODE,
     CONF_HISTORY_FALLBACK_SECONDS,
+    CONF_MIN_PRESSURE_COVERAGE,
     CONF_PROFILE,
     CONF_SESSION_PROCESSOR,
     DEFAULT_CONNECTION_MODE,
     DEFAULT_HISTORY_FALLBACK_SECONDS,
+    DEFAULT_MIN_PRESSURE_COVERAGE,
     DOMAIN,
 )
 from .coordinator import OralBLiveCoordinator
@@ -41,6 +43,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         capture_motion=entry.options.get(CONF_CAPTURE_MOTION, False),
         history_fallback_seconds=entry.options.get(
             CONF_HISTORY_FALLBACK_SECONDS, DEFAULT_HISTORY_FALLBACK_SECONDS
+        ),
+        min_pressure_coverage=entry.options.get(
+            CONF_MIN_PRESSURE_COVERAGE, DEFAULT_MIN_PRESSURE_COVERAGE
         ),
         profile=entry.options.get(CONF_PROFILE) or None,
         processor=PROCESSORS.get(entry.options.get(CONF_SESSION_PROCESSOR, "summary_only")),

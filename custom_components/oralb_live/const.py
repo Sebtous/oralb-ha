@@ -45,6 +45,8 @@ CONF_CONNECTION_MODE = "connection_mode"
 CONF_CAPTURE_MOTION = "capture_motion"
 CONF_HISTORY_FALLBACK_SECONDS = "history_fallback_seconds"
 DEFAULT_HISTORY_FALLBACK_SECONDS = 120
+CONF_MIN_PRESSURE_COVERAGE = "min_pressure_coverage"
+DEFAULT_MIN_PRESSURE_COVERAGE = 95
 CONF_PROFILE = "profile"
 CONF_SESSION_PROCESSOR = "session_processor"
 # Home Assistant direct: seize and hold the brush slot for notification-rate
@@ -364,6 +366,12 @@ CHARGER_POST_SESSION_READS = (
 # --- BLE connection management ---------------------------------------------
 BLE_NOTIFY_TIMEOUT_SECONDS = 5.0
 CONNECT_RETRIES = 3
+# Recheck HA's in-memory scanner history (including deduplicated wakeups).
+DIRECT_CHECK_SECONDS = 2
+DIRECT_WAKE_WINDOW_SECONDS = 15
+DIRECT_CONNECT_TIMEOUT_SECONDS = 12
+DIRECT_SILENCE_SECONDS = 5
+DIRECT_PRESSURE_TIMEOUT_SECONDS = 3
 # Backstop retry interval while we hold no connection. The brush stops
 # advertising while ANY client holds its single slot, so advertisements
 # alone cannot be relied on to trigger a reconnect.

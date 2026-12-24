@@ -23,12 +23,14 @@
         "data": {
           "connection_mode": "Connection mode",
           "history_fallback_seconds": "History fallback target (seconds)",
+          "min_pressure_coverage": "Minimum pressure coverage for a score (%)",
           "capture_motion": "Capture raw motion and pressure in direct mode",
           "session_processor": "Session processor",
           "profile": "Brush owner (optional)"
         },
         "data_description": {
           "history_fallback_seconds": "Use this target for existing and new sessions when the brush supplied none. Changing it recalculates those scores. The brush and live target sensor are unchanged.",
+          "min_pressure_coverage": "Choose 1 to 100% (default 95%). Scores use the measured pressure ratio for missing time. Lower values allow less certain estimates. Changing this recalculates past sessions.",
           "capture_motion": "Keep the latest session in memory for 15 minutes for diagnostic export. Region estimation is unavailable.",
           "profile": "Applies to new sessions. Leave empty for a shared handle."
         }

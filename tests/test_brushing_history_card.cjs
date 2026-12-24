@@ -149,9 +149,10 @@ async function testCard(browser) {
     });
     rows[2].pressure.source = "mixed";
     rows[2].score = {lower:null,upper:null,reason:"sparse_pressure"};
+    rows[4].pressure = {source:"direct_brush",normal_seconds:59.999,low_seconds:0,high_seconds:0,unknown_seconds:60.001};
     rows[3].pressure = {source:"direct_brush",normal_seconds:114,low_seconds:0,high_seconds:0,unknown_seconds:6};
     rows[3].score = {version:2,value:100,reason:null};
-    rows[4].score = {lower:null,upper:null,reason:"no_three_state_pressure"};
+    rows[4].score = {value:null,reason:"incomplete_pressure",min_pressure_coverage:50};
     setHass(5);
   });
   assert.deepEqual(await page.locator(".bh-warning").allInnerTexts(), [
@@ -163,17 +164,20 @@ async function testCard(browser) {
   assert.match(await button.nth(3).getAttribute("aria-label"),/Score 100 out of 100/);
   await button.first().click();
   assert.match(await page.locator(".bh-warning-note").innerText(),/7\.3%.*at least 95%/);
+  assert.match(await button.nth(4).getAttribute("aria-label"),/just under 50%.*at least 50%/);
   await checkWarningLayout(page,5,"partial");
   await page.evaluate(() => {
     rows[0].live_pressure = rows[0].pressure;
     rows[0].source = "retained_session";
     rows[0].pressure = {source:"retained_session",normal_seconds:102,low_seconds:20,high_seconds:0,unknown_seconds:0};
     rows[0].score = {lower:84,upper:84,provisional:true,reason:null};
+    rows[4].score = {value:100,estimated:true,min_pressure_coverage:49};
     setHass(6);
   });
   assert.equal(await button.first().locator(".bh-warning").count(),0);
   assert.equal(await page.locator(".bh-warning-note").count(),0);
   assert.equal(await score.first().textContent(),"84Provisional");
+  assert.equal(await score.nth(4).textContent(),"100Estimated");
   await page.locator("select").selectOption("3");
   assert.equal(await button.count(),3);
   assert.equal(await page.evaluate(()=>requests.at(-1).service_data.limit),3);

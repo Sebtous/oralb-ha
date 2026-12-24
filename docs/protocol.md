@@ -137,9 +137,20 @@ Two captured behaviours shape direct mode:
   notifications continue through the session.
 - The brush can disconnect an idle client approximately 30 seconds after
   activity stops. Oral-B Live schedules reconnection after that callback,
-  waiting for the old client's backend cleanup first, and also retries every
-  30 seconds while it has no direct connection. A separate stale-link watchdog rebuilds a connection that remains present but stops
-  delivering activity.
+  waiting for the old client's backend cleanup first.
+
+Direct mode checks the backend and local HA scanner history every two seconds.
+A new wake advertisement after five seconds of direct silence can disprove a
+stale connection. During the 15 seconds after a selection-menu or running
+advertisement the integration retries a missing link every two seconds.
+Other disconnected states retain the 30-second fallback, except sleep and
+transport. Connection establishment has a 12-second budget. Cleanup remains
+separate. These intervals describe scheduling and cannot guarantee radio latency.
+
+While brushing, three seconds without usable pressure triggers a warning at
+the next check. Timer notifications can keep the connection healthy even if
+pressure is missing. Five seconds of notification silence during brushing
+triggers one reconnect attempt per run. Idle links retain a 15-minute timeout.
 
 Direct mode deliberately reacquires the brush slot. The charger display and
 phone app therefore cannot use the brush at the same time. The connection is
@@ -221,6 +232,10 @@ The direct client processes every FF0B sample locally. While the pressure
 category stays the same, live force and drive attributes update about once
 per second. Category changes are published immediately. FF0D packets stay
 in the opt-in buffer and never trigger a state update.
+
+After the mandatory subscriptions, a read of `FF04` catches a motor start
+that preceded subscription. A state notification takes priority over that read.
+The integration publishes the live link before optional setup.
 
 It also performs initial reads of `FF02`, `FF05`, `FF08`, `FF0A`, `FF0B`,
 `FF25`, `FF26`, `FF2B` and `FF2D`. These populate identity, battery

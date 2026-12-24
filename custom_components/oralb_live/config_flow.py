@@ -28,12 +28,14 @@ from .const import (
     CONF_CAPTURE_MOTION,
     CONF_CONNECTION_MODE,
     CONF_HISTORY_FALLBACK_SECONDS,
+    CONF_MIN_PRESSURE_COVERAGE,
     CONF_PROFILE,
     CONF_SESSION_PROCESSOR,
     CONNECTION_MODE_CHARGER,
     CONNECTION_MODE_LIVE,
     DEFAULT_CONNECTION_MODE,
     DEFAULT_HISTORY_FALLBACK_SECONDS,
+    DEFAULT_MIN_PRESSURE_COVERAGE,
     DOMAIN,
     MAX_SESSION_SECONDS,
     MODEL_NAMES,
@@ -186,6 +188,12 @@ class OralBLiveOptionsFlow(OptionsFlow):
                             CONF_HISTORY_FALLBACK_SECONDS, DEFAULT_HISTORY_FALLBACK_SECONDS
                         ),
                     ): vol.All(vol.Coerce(int), vol.Range(min=1, max=MAX_SESSION_SECONDS)),
+                    vol.Required(
+                        CONF_MIN_PRESSURE_COVERAGE,
+                        default=self.config_entry.options.get(
+                            CONF_MIN_PRESSURE_COVERAGE, DEFAULT_MIN_PRESSURE_COVERAGE
+                        ),
+                    ): vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
                     vol.Required(
                         CONF_CAPTURE_MOTION,
                         default=self.config_entry.options.get(CONF_CAPTURE_MOTION, False),

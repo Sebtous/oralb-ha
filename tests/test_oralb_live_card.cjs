@@ -116,8 +116,7 @@ async function testCard(browser) {
   assert.match(await warning.getAttribute("aria-label"),/Only Bluetooth broadcasts/);
   await screenshot("broadcast-charged");
   for (const attrs of [direct, {}, {...broadcast,live_connection:true},
-      {...broadcast,connection_mode:"charger_priority"}, {...broadcast,data_source:"charger_bridge"},
-      {...broadcast,live_connection:undefined}, {...broadcast,data_source:"direct_brush"}]) {
+      {...broadcast,connection_mode:"charger_priority"}, {...broadcast,live_connection:undefined}]) {
     await feed({toothbrush_state:["charging",attrs]});
     assert.equal(await warning.count(),0);
   }
@@ -158,11 +157,13 @@ async function testCard(browser) {
   for (const attrs of [{...signal,rssi:-79},{...signal,rssi:-999},{...signal,rssi:null},
       {...signal,rssi_read_at:undefined},{...signal,rssi_read_at:"unknown"},
       {...signal,rssi_read_at:await sampleTime(30000)},{...signal,rssi_read_at:await sampleTime(-1000)},
-      {...signal,connection_mode:"charger_priority"},{...signal,live_connection:false},
+      {...signal,connection_mode:"charger_priority"},
       {...signal,assumed_state:true},{...signal,data_source:"advertisement"}]) {
     await feed({toothbrush_state:["idle",attrs]});
     assert.equal(await count(".bb-connection"),0);
   }
+  await feed({toothbrush_state:["selection_menu",{...signal,live_connection:false}]});
+  assert.match(await warning.getAttribute("aria-label"),/connection lost/);
   await feed({toothbrush_state:["idle",signal]});
   assert.match(await weak.getAttribute("aria-label"),/last Bluetooth broadcast \(-80 dBm\)/);
   await advance(15000);
@@ -205,6 +206,9 @@ async function testCard(browser) {
   await feed({toothbrush_state:["running",lastSignal]});
   assert.equal(await weak.count(),1);
   await screenshot("weak-signal-running");
+  await feed({toothbrush_state:["running",{...lastSignal,live_pressure_stale:true}]});
+  assert.match(await warning.getAttribute("aria-label"),/pressure readings/);
+  assert.equal(await weak.count(),0);
   await feed({toothbrush_state:["running",{...lastSignal,rssi:-65}]});
   assert.equal(await weak.count(),0);
   await feed({toothbrush_state:["running",{...lastSignal,...broadcast}]});
@@ -286,7 +290,8 @@ async function testCard(browser) {
   await feed({brushing_time:132});
   assert.equal(await clock(),"2:12");
   await feed({toothbrush_state:"session_summary"});
-  await publish(2,{value:81},132);
+  await publish(2,{value:81,estimated:true},132);
+  assert.equal(await text(".bb-reason"),"Estimated");
   assert.equal(await clock(),"2:12");
   assert.equal(await text(".bb-dial strong"),"81");
   await page.evaluate(()=>{card.remove();document.body.append(card);card.hass=ha;});

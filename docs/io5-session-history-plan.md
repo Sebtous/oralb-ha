@@ -293,7 +293,7 @@ changes. A later brush-reported target takes priority.
 
 Let `D` be active seconds, `T` the effective target, `N` confirmed normal
 pressure seconds and `U` seconds with unknown pressure. For positive, valid
-`D` and `T`, use version 2.
+`D` and `T`, use version 3.
 
 ```text
 duration_fraction = min(D / T, 1)
@@ -302,12 +302,15 @@ score = 100 × duration_fraction × N / (D − U)
 
 Return `score.value` rounded once to the nearest integer, with ties rounded
 up. For compatibility, `lower` and `upper` both mirror this value. Project
-the observed pressure ratio over small gaps and preserve the original
+the observed pressure ratio over gaps and preserve the original
 measurements. Recompute older scores at startup. The live card uses
 `score.main_loss` for one tip. Compare the time shortfall with the low and
 high pressure seconds scaled by `D / (D − U)` to identify the largest loss.
-Return a null value and a reason when more than 5% is missing, the target
-is unknown, or the source cannot distinguish all three pressure states.
+Require measured pressure for at least `score.min_pressure_coverage` percent
+of active time (1 to 100, default 95). Mark scores with gaps as
+`score.estimated`. Return a null value and a reason when coverage falls below
+the minimum, the target is unknown, or the source cannot distinguish all
+three pressure states.
 For FF29 on protocols 7, 8 and 9, derive normal time as duration minus low
 and high after consistency checks. Mark protocol 9 saved scores provisional
 pending hardware verification. A passive zero for low pressure is insufficient evidence. Do not mix

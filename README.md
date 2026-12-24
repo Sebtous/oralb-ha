@@ -104,9 +104,21 @@ same time.
 A connection acquired while the brush is docked can remain active when
 brushing starts, letting Home Assistant receive the session from the start. Oral-B Live
 reconnects automatically if the brush releases an idle connection. It finishes
-cleaning up the old Bluetooth client before reconnecting. The
-complete direct BLE characteristic and advertisement findings are preserved
-in the [protocol reference](docs/protocol.md#direct-toothbrush-ble).
+cleaning up the old Bluetooth client before reconnecting.
+
+If pickup is slow, check the main toothbrush sensor. An awake brush with
+`live_connection: false` is still waiting for a direct link. Close the Oral-B
+app and make sure a nearby Bluetooth adapter or active proxy has a free
+connection slot. A broadcast alone can reach HA through a passive scanner.
+During brushing, `live_pressure_stale: true` means the link is up but usable
+pressure samples have stopped. The [live card](oralb-live-card/README.md)
+warns in both cases.
+
+Oral-B Live checks HA's scanner history every two seconds for missed wakeups,
+retries promptly during pickup and reads the current motor state when
+connecting mid-session. The brush can still sleep or be occupied by another
+client. See the [protocol reference](docs/protocol.md#direct-toothbrush-ble)
+for the retry timing.
 
 ## Protocol and hardware compatibility
 
@@ -583,11 +595,18 @@ Recorder import.
 Keep **Home Assistant direct** for live pressure. The integration processes
 each direct sample, publishes changes of pressure category promptly and limits
 updates to the raw pressure and drive fields to roughly once per second while
-the category is stable. The score uses the normal-pressure proportion of
-measured time when at least 95% of the session is covered. Below that,
-the live score is unavailable. A score calculated from a protocol 9 saved
-summary is **provisional**.
-Direct mode uses the live measurements and skips saved-record recovery.
+the category is stable. Direct mode uses the live measurements and skips
+saved-record recovery. A protocol 9 saved summary gives a **provisional** score.
+
+Under **Configure**, set **Minimum pressure coverage for a score (%)** per brush
+from 1 to 100. The default is **95%**. Changing it recalculates existing history,
+including sessions with a brush-reported target. For a two-minute session,
+95% requires 114 seconds of usable pressure. At 50%, 60 seconds suffice.
+When readings are missing, the score assumes the same normal-pressure ratio
+for the gap as for the measured time. Both cards label this **Estimated**.
+Long gaps make this assumption less reliable. The history bar keeps the
+missing time unknown. Broadcast-only or sparse charger readings still
+cannot supply a live score.
 
 **Configure → History fallback target (seconds)** defaults to 120 per brush.
 The history card labels this target as a fallback whenever the session has

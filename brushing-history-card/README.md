@@ -53,9 +53,11 @@ card refreshes on reconnect and when the brush's history revision changes.
   connection problem. A saved summary can still supply a score.
 * **⚠ Insufficient live data** means HA captured some live readings but
   lacked enough usable pressure data to score the session. Direct pressure
-  measurements must cover at least 95% of active time. Expand the row to
-  see the coverage when available. Motion samples alone cannot establish
-  pressure coverage. A later saved summary that supplies a score clears
+  measurements must cover at least 95% of active time by default. Change
+  **Minimum pressure coverage for a score (%)** in the brush's **Configure**
+  dialog (1 to 100). This recalculates saved sessions too. Expand the row
+  to see the measured coverage and required minimum when available. Motion
+  samples alone cannot establish pressure coverage. A later saved summary that supplies a score clears
   this warning.
 * **Target** uses the brush's pacer schedule or its saved session target.
   When neither supplied a positive value, the card shows **2:00 target
@@ -67,8 +69,9 @@ card refreshes on reconnect and when the brush's history revision changes.
   brush setting, live target entity or Recorder data is changed.
 * **Score** multiplies the fraction of target time completed (capped at 100%)
   by the percentage of measured pressure time that was normal. Round once,
-  with halves rounded up. Up to 5% missing time is estimated at the measured
-  ratio. The pressure bar still shows those seconds as unknown. For example,
+  with halves rounded up. **Estimated** means the measured ratio was used for
+  missing time. The pressure bar still shows those seconds as unknown. A
+  shorter sample may be less representative of the whole session. For example,
   90 normal seconds out of 114 measured during a 120-second session with a
   120-second target gives 79. This metric cannot establish cleanliness or
   coverage. Existing history is rescored on integration startup.

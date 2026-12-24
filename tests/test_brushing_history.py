@@ -42,6 +42,46 @@ def test_score_boundaries(duration, target, normal, low, high, expected):
     assert result["lower"] == result["upper"] == result["value"]
 
 
+def test_pressure_threshold_rescores_measured_targets_without_filling_gaps():
+    history = SessionHistory()
+    pressure = pressure_summary(120, "direct_brush", normal=48, high=8, low=4)
+    row = history.save(
+        "late", start="2026-12-20T07:22:00+00:00", duration_seconds=120,
+        pressure=pressure, target_duration_seconds=120, target_source="FF26", analysis={},
+    )
+    assert row["score"]["reason"] == "incomplete_pressure"
+    assert row["score"]["min_pressure_coverage"] == 95
+
+    relaxed = SessionHistory(min_pressure_coverage=50)
+    relaxed.restore(history.snapshot())
+    relaxed.refresh_scores()
+    updated = relaxed.rows["late"]
+    assert updated["score"]["value"] == 80
+    assert updated["score"]["main_loss"] == "high_pressure"
+    assert updated["score"]["estimated"]
+    assert updated["score"]["min_pressure_coverage"] == 50
+    assert updated["pressure"] == pressure and pressure["unknown_seconds"] == 60
+    assert updated["target_source"] == "FF26"
+    relaxed.refresh_scores()
+    assert relaxed.revision == 2
+
+    history.restore(relaxed.snapshot())
+    history.refresh_scores()
+    assert history.rows["late"]["score"]["value"] is None
+    assert history.revision == 3
+
+
+def test_pressure_coverage_is_exact_and_still_requires_usable_samples():
+    for measured, threshold, expected in (
+        (0, 1, None), (1.2, 1, 100), (59.999, 50, None),
+        (60, 50, 100), (119.999, 100, None), (120, 100, 100),
+    ):
+        pressure = pressure_summary(120, "direct_brush", normal=measured, high=0, low=0)
+        assert score(120, 120, pressure, threshold)["value"] == expected
+    for reason in ("sparse_pressure", "no_three_state_pressure", "invalid_pressure"):
+        assert score(120, 120, {**pressure, "reason": reason}, 1)["reason"] == reason
+
+
 def test_upgrade_old_score_on_startup_preserves_measurements_and_session_id():
     async def exercise():
         async with fixtures._brush() as h:
@@ -272,6 +312,12 @@ def test_history_target_options_schema():
         field = const.CONF_HISTORY_FALLBACK_SECONDS
         assert schema({})[field] == 120
         assert schema({field: "150"})[field] == 150
+        coverage = const.CONF_MIN_PRESSURE_COVERAGE
+        assert schema({})[coverage] == 95
+        assert schema({coverage: "50"})[coverage] == 50
+        for invalid in (0, -1, 101):
+            with pytest.raises(config_flow.vol.Invalid):
+                schema({coverage: invalid})
         for invalid in (0, -1, const.MAX_SESSION_SECONDS + 1):
             with pytest.raises(config_flow.vol.Invalid):
                 schema({field: invalid})
@@ -559,6 +605,7 @@ def test_optional_subscription_failure_and_replaced_client():
 
             client.start_notify = subscribe
             await h.c._async_subscribe(client)
+            await h.c._async_subscribe(client, optional=True)
             assert set(const.NOTIFY_CHARS + const.OPTIONAL_NOTIFY_CHARS) <= callbacks.keys()
             h.c._client = None
             h.c._session_active = True
