@@ -1126,6 +1126,13 @@ brush reports a stop at or beyond that target, publish the session
 immediately. A final timer notification arriving just after the stop can
 also satisfy the target. A history fallback target is used only for scoring.
 
+In direct mode, a timer read during a running reconnect also counts toward
+the target. If the motor stops one tick short, HA reads `FF08` once on the
+same connection. Only a reading that confirms the target can bypass the
+pause window. The read uses time inside that window. If notifications go
+silent at or beyond the target, HA checks `FF04` for a missed motor stop.
+Silence alone cannot complete a session.
+
 In direct mode, a motor restart within two minutes of publishing a completed
 routine can extend the original history entry. Look for a native timer reading
 within five seconds of the previous duration, then an advancing reading past

@@ -135,6 +135,119 @@ def test_state_notification_wins_over_delayed_initial_state_read():
     asyncio.run(exercise())
 
 
+def test_reconnected_timer_at_target_counts_even_without_another_tick():
+    async def exercise():
+        async with brush() as h:
+            await h.c.async_initialize_history()
+            h.c.data["target_duration"] = 120
+            start_direct(h)
+            await h._feed(3, 118)
+            h.responses[const.CHAR_BRUSH_TIME] = bytes((2, 1))
+            h.client.is_connected = False
+            await h._advance(const.DIRECT_CHECK_SECONDS)
+            assert h.c.data["time"] == 121
+            assert not h.c.history.rows
+            notify(h, const.CHAR_STATE, 8)
+            row, = h.c.history.query(1)["sessions"]
+            assert row["duration_seconds"] == 121
+            assert h.c.data["sessions_today"] == 1
+
+    asyncio.run(exercise())
+
+
+def test_silent_timer_after_target_checks_for_a_missed_motor_stop():
+    async def exercise():
+        async with brush() as h:
+            await h.c.async_initialize_history()
+            h.c.data["target_duration"] = 90
+            start_direct(h)
+            await h._feed(3, 89)
+            notify(h, const.CHAR_BRUSH_TIME, 1, 30)
+            await h._advance(2)
+            assert not h.c.history.rows  # FF04 still reports running.
+            notify(h, const.CHAR_BRUSH_TIME, 1, 31)
+            h.responses[const.CHAR_STATE] = bytes((9, 0))
+            await h._advance(2)
+            row, = h.c.history.query(1)["sessions"]
+            assert row["duration_seconds"] == 91
+            assert h.c.data["state"] == "session_summary"
+            assert len(h.connections) == 1
+
+    asyncio.run(exercise())
+
+
+def test_unknown_then_confirmed_stop_at_target_does_not_wait_for_grace():
+    async def exercise():
+        async with brush() as h:
+            await h.c.async_initialize_history()
+            h.c.data["target_duration"] = 120
+            start_direct(h)
+            await h._feed(3, 123)
+            notify(h, const.CHAR_STATE, 0)
+            assert not h.c.history.rows
+            notify(h, const.CHAR_STATE, 9)
+            assert h.c.data["last_session_duration"] == 123
+            await h._advance(21)
+            assert len(h.c.history.rows) == h.c.data["sessions_today"] == 1
+
+    asyncio.run(exercise())
+
+
+def test_late_final_timer_read_cannot_complete_a_resumed_session():
+    async def exercise():
+        async with brush() as h:
+            await h.c.async_initialize_history()
+            h.c.data["target_duration"] = 120
+            start_direct(h)
+            await h._feed(3, 119)
+            entered, release = asyncio.Event(), asyncio.Event()
+
+            async def read(uuid):
+                if uuid == const.CHAR_BRUSH_TIME:
+                    entered.set()
+                    await release.wait()
+                    return bytes((2, 0))
+                return None
+
+            h.read_hook = read
+            notify(h, const.CHAR_STATE, 9)
+            await h._ready()
+            assert entered.is_set()
+            notify(h, const.CHAR_STATE, 3)
+            release.set()
+            await h._ready()
+            assert not h.c.history.rows and h.c.data["time"] == 119
+            notify(h, const.CHAR_BRUSH_TIME, 1, 59)
+            notify(h, const.CHAR_BRUSH_TIME, 2, 1)
+            notify(h, const.CHAR_STATE, 9)
+            row, = h.c.history.query(1)["sessions"]
+            assert row["duration_seconds"] == 121 and row["pauses"] == 1
+
+    asyncio.run(exercise())
+
+
+def test_stop_one_tick_short_requires_confirmation_before_skipping_grace():
+    async def exercise():
+        for reply in (120, 119, 0, 170, None):
+            async with brush() as h:
+                await h.c.async_initialize_history()
+                h.c.data["target_duration"] = 120
+                start_direct(h)
+                await h._feed(3, 119)
+                h.responses[const.CHAR_BRUSH_TIME] = (
+                    bytes(divmod(reply, 60)) if reply is not None else None
+                )
+                notify(h, const.CHAR_STATE, 9)
+                await h._ready()
+                assert bool(h.c.history.rows) == (reply == 120)
+                await h._advance(20)
+                row, = h.c.history.query(1)["sessions"]
+                assert row["duration_seconds"] == (120 if reply == 120 else 119)
+                assert h.c.data["sessions_today"] == 1
+
+    asyncio.run(exercise())
+
+
 def test_stale_pressure_warns_without_dropping_working_timer_then_recovers():
     async def exercise():
         async with brush() as h:

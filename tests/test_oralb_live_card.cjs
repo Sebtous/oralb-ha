@@ -465,6 +465,43 @@ async function testCard(browser) {
   assert.match(await text(".history-error"),/niet beschikbaar/);
   await page.evaluate(()=>{window.deny=false;connection.dispatchEvent(new Event("ready"))});
   assert.equal(await text(".bb-dial strong"),"99");
+
+  // FF04 may return to the menu before FF08 delivers its final second.
+  // The timer tail belongs to the stopped run, even across a Bluetooth update.
+  await feed({toothbrush_state:["running",direct],brushing_time:119,routine_length:120});
+  await feed({toothbrush_state:["selection_menu",direct]});
+  assert.equal(await count(".bb-paused"),1);
+  await feed({brushing_time:120});
+  await advance(4100);
+  assert.equal(await count(".bb-paused"),0);
+  assert.equal(await count(".bb-recap"),1);
+  await publish(22,{value:90},120);
+  assert.equal(await text(".bb-dial strong"),"90");
+  await feed({brushing_time:121});
+  assert.equal(await count(".bb-recap"),1);
+
+  // A stalled timer alone doesn't prove a stop. A later motor stop must
+  // request the score immediately even if the revision event was missed.
+  await feed({toothbrush_state:["running",direct],brushing_time:125});
+  await advance(4100);
+  assert.equal(await count(".bb-recap"),0);
+  const beforeStop = await page.evaluate(()=>historyCalls.length);
+  await feed({toothbrush_state:["session_summary",direct]});
+  assert.equal(await page.evaluate(()=>historyCalls.length),beforeStop + 1);
+  assert.equal(await count(".bb-recap"),1);
+  await publish(23,{value:89},125);
+  assert.equal(await text(".bb-dial strong"),"89");
+
+  // Stop beyond target. An extra tick must not turn a completed routine
+  // back into a live run followed by the timer-stall pause screen.
+  await feed({toothbrush_state:["running",direct],brushing_time:122});
+  await feed({toothbrush_state:["selection_menu",direct]});
+  assert.equal(await count(".bb-recap"),1);
+  await feed({brushing_time:123});
+  await publish(24,{value:94},123);
+  await advance(4100);
+  assert.equal(await count(".bb-paused"),0);
+  assert.equal(await text(".bb-dial strong"),"94");
   await config({device_id:"b"});
   assert.equal(await count(".bb-recap"),0);
   await feed({toothbrush_state:"selection_menu",routine_length:"unknown"},{device:"b"});

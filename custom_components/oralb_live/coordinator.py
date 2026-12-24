@@ -1235,9 +1235,16 @@ class OralBLiveCoordinator:
         self._apply_pressure(
             await read(CHAR_PRESSURE, "pressure", session_value=True), DATA_SOURCE_DIRECT
         )
+        running = self._session_active and self._direct_state_seen
         brushing_time = await read(CHAR_BRUSH_TIME, "brushing time", session_value=True)
         if brushing_time is not None and len(brushing_time) >= 2:
-            self.data["time"] = _decode_time(brushing_time[0], brushing_time[1])
+            seconds = _decode_time(brushing_time[0], brushing_time[1])
+            if brushing_time[1] <= 60 and seconds <= MAX_SESSION_SECONDS:
+                self.data["time"] = seconds
+                # After reconnect this may be the final timer before the
+                # motor stops. Idle reads can contain the previous run.
+                if running and not self._hold_if_timer_reset(RUNNING_STATE, seconds):
+                    self._track_session_time(seconds, confirm_session=True)
 
     def _apply_direct_state(self, raw: int) -> None:
         self._direct_state_seen = True
@@ -2884,6 +2891,13 @@ class OralBLiveCoordinator:
                 self._confirm_session()
             elif raw not in session_states and previous_tracked in session_states:
                 session_recorded = self._end_session()
+            elif (
+                self.mode == CONNECTION_MODE_LIVE and not self._session_active
+                and self._pending_session is not None
+                and self._stopped_at_target(self._pending_session)
+            ):
+                # An unknown state can precede the actual stop confirmation.
+                session_recorded = self._finalize_pending_session()
 
         if raw == 8:
             if self.mode == CONNECTION_MODE_LIVE and self._direct_state_seen:
@@ -3160,10 +3174,40 @@ class OralBLiveCoordinator:
         )
         return False
 
+    async def _async_confirm_final_tick(self, pending: _PendingSession) -> None:
+        """Check the brush clock when the stop beats the last 1 Hz notification."""
+        client = self._client
+        target = pending.target_duration
+        if (
+            self.mode != CONNECTION_MODE_LIVE or client is None or not self._owns_client(client)
+            or not self._direct_state_seen or self._session_active
+            or target is None or target != pending.duration + 1
+        ):
+            return
+        version = self._direct_notification_versions.get(CHAR_BRUSH_TIME)
+        timer = await self._async_sync_read(client, CHAR_BRUSH_TIME, "final timer")
+        if (
+            self._owns_client(client) and self._pending_session is pending
+            and not self._session_active and self._session_face_generation == pending.face_generation
+            and self._direct_notification_versions.get(CHAR_BRUSH_TIME) == version
+            and timer and len(timer) >= 2 and timer[1] <= 60
+            and _decode_time(timer[0], timer[1]) == target
+        ):
+            self.data["time"] = target
+            self._track_session_time(target, confirm_session=True)
+            self._push()
+
     async def _async_finalize_pending_session(self, generation: int) -> None:
         """Finalize a stopped logical session if it did not resume in time."""
         try:
-            await asyncio.sleep(self._session_pause_grace_seconds)
+            deadline = time.monotonic() + self._session_pause_grace_seconds
+            pending = self._pending_session
+            if pending is None or pending.face_generation != generation:
+                return
+            await self._async_confirm_final_tick(pending)
+            if self._pending_session is not pending:
+                return
+            await asyncio.sleep(max(0, deadline - time.monotonic()))
             if self._stopping:
                 return
             if (
@@ -4210,7 +4254,7 @@ class OralBLiveCoordinator:
         self.data["motor_target_raw"] = None
 
     # ------------------------------------------------------------- teardown
-    def _check_direct_connection(self) -> None:
+    async def _check_direct_connection(self) -> None:
         """Recover missed disconnects and deduplicated wakeups in direct mode."""
         now = time.monotonic()
         if self._client is not None and not self._client.is_connected:
@@ -4228,6 +4272,25 @@ class OralBLiveCoordinator:
                 self._clear_pressure()
                 self._push()
             silence = now - self._last_activity
+            # A missed FF04 stop looks like a stalled timer to the card.
+            # Check once before rebuilding the link. Silence alone is never
+            # evidence of a completed session, even past the target.
+            target = self.data["target_duration"]
+            if (
+                self._session_active and target and self._session_max_time >= target
+                and DIRECT_CHECK_SECONDS <= silence < 2 * DIRECT_CHECK_SECONDS
+            ):
+                client = self._client
+                activity = self._last_activity
+                state = await self._async_sync_read(client, CHAR_STATE, "motor stop")
+                if (
+                    self._owns_client(client) and self._session_active
+                    and self._last_activity == activity
+                    and state and state[0] in SYNC_STATES | RELEASE_STATES | {7, 8}
+                ):
+                    self._apply_direct_state(state[0])
+                    self._push()
+                return
             if silence < DIRECT_SILENCE_SECONDS:
                 return
             # A working timer with missing pressure still carries useful
@@ -4281,7 +4344,7 @@ class OralBLiveCoordinator:
         while not self._stopping:
             await asyncio.sleep(DIRECT_CHECK_SECONDS)
             if not self._stopping:
-                self._check_direct_connection()
+                await self._check_direct_connection()
 
     def _schedule_release(self) -> None:
         if self._disconnect_task and not self._disconnect_task.done():

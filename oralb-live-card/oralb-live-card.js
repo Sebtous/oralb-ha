@@ -367,6 +367,7 @@ function readings(hass, ids) {
   const direct = expectLive && attrs.live_connection === true && attrs.data_source === "direct_brush";
   return {
     state, assumed,
+    directMode: attrs.connection_mode === "live",
     disconnected: expectLive && attrs.live_connection === false,
     broadcastOnly: attrs.data_source === "advertisement",
     stalled: direct && state === "running" && attrs.live_pressure_stale === true,
@@ -749,6 +750,7 @@ class OralBLiveCard extends HTMLElement {
     const old = this.data;
     const data = readings(hass, this.ids);
     if (!force && this.layout && JSON.stringify(old) === JSON.stringify(data)) return;
+    const wasAtTarget = this.run?.stopped && this.stoppedAtTarget();
     this.data = data;
     const historyChanged = old && (data.last !== old.last || data.duration !== old.duration ||
       data.revision !== old.revision);
@@ -758,9 +760,11 @@ class OralBLiveCard extends HTMLElement {
     const started = motor && (old?.state !== "running" || old.assumed);
     // At docking the timer can reset just before the state leaves "running".
     const tick = motor && data.time > 0 && data.time !== old?.time;
-    // A pickup can still carry the previous timer. A menu alone is not a run.
-    const menuTick = menu && old?.state === "selection_menu" && advance;
     const wasStopped = this.run?.stopped;
+    // In direct mode the motor state and timer arrive independently. A late
+    // timer in the menu can finish the stopped run, but cannot restart it.
+    const menuTick = menu && old?.state === "selection_menu" && advance &&
+      !(data.directMode && (wasStopped || this.recap));
     if (started || tick || menuTick) {
       if (!this.run || (wasStopped && data.time != null && data.time < this.run.live.time)) {
         this.run = {baseline:data.last, duration:data.duration,
@@ -788,7 +792,7 @@ class OralBLiveCard extends HTMLElement {
       }
     }
     if ((this.run?.stopped && wasStopped) || this.recap) {
-      if (force || historyChanged) this.fetchHistory();
+      if (force || historyChanged || (!wasAtTarget && this.stoppedAtTarget())) this.fetchHistory();
     }
     this.render();
   }
